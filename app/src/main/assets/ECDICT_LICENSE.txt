@@ -1,0 +1,6 @@
+ECDICT
+
+Source: https://github.com/skywind3000/ECDICT
+License: MIT
+
+This app bundles a filtered offline CSV derived from ECDICT fields for English-Chinese dictionary lookup and study.

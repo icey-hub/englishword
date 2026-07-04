@@ -1,0 +1,55 @@
+package com.codex.english.data
+
+object BuiltinWords {
+  const val sourceNote =
+    "Built-in starter list shaped for CET/high-frequency study. It is compatible with ECDICT fields; ECDICT is MIT licensed."
+
+  val words =
+    listOf(
+      WordEntry("derive", "得到；源于", "/dɪˈraɪv/", "to get something from a source", "vt. & vi.", "cet6;toefl", "We derive comfort from music."),
+      WordEntry("eventually", "最终；终于", "/ɪˈventʃuəli/", "in the end, especially after a long time", "adv.", "cet4;cet6", "Eventually, all things merge into one."),
+      WordEntry("merge", "合并；融合", "/mɜːrdʒ/", "to combine or join together", "v.", "cet6", "The two teams will merge next month."),
+      WordEntry("river", "河流", "/ˈrɪvər/", "a large natural stream of water", "n.", "cet4", "A river runs through the city."),
+      WordEntry("through", "穿过；通过", "/θruː/", "from one side to the other", "prep.", "cet4", "We walked through the park."),
+      WordEntry("achieve", "达到；完成", "/əˈtʃiːv/", "to succeed in doing something", "v.", "cet4", "She worked hard to achieve her goal."),
+      WordEntry("adapt", "适应；改编", "/əˈdæpt/", "to change to suit new conditions", "v.", "cet4;cet6", "Children adapt quickly to new environments."),
+      WordEntry("analyze", "分析", "/ˈænəlaɪz/", "to examine something carefully", "v.", "cet4;cet6", "The app can analyze your study progress."),
+      WordEntry("approach", "方法；接近", "/əˈproʊtʃ/", "a way of dealing with something", "n. & v.", "cet4;cet6", "This is a practical approach to learning."),
+      WordEntry("benefit", "好处；受益", "/ˈbenɪfɪt/", "an advantage or helpful effect", "n. & v.", "cet4", "Daily review brings long-term benefit."),
+      WordEntry("challenge", "挑战", "/ˈtʃælɪndʒ/", "a difficult task that tests ability", "n. & v.", "cet4", "Learning ninety words is a challenge."),
+      WordEntry("consistent", "一致的；持续的", "/kənˈsɪstənt/", "always behaving or happening in a similar way", "adj.", "cet6", "Consistent practice matters."),
+      WordEntry("context", "上下文；背景", "/ˈkɑːntekst/", "the situation in which something happens", "n.", "cet4;cet6", "Guess the word from context."),
+      WordEntry("define", "定义；说明", "/dɪˈfaɪn/", "to explain the meaning of a word", "v.", "cet4", "Can you define this term?"),
+      WordEntry("efficient", "高效的", "/ɪˈfɪʃnt/", "working well without wasting time", "adj.", "cet4;cet6", "A good plan makes learning efficient."),
+      WordEntry("essential", "必要的；本质的", "/ɪˈsenʃl/", "completely necessary", "adj.", "cet4;cet6", "Review is essential."),
+      WordEntry("evidence", "证据", "/ˈevɪdəns/", "facts that show something is true", "n.", "cet4;cet6", "There is evidence of progress."),
+      WordEntry("expand", "扩大；扩展", "/ɪkˈspænd/", "to become or make something bigger", "v.", "cet4;cet6", "Import a list to expand the dictionary."),
+      WordEntry("feature", "特征；功能", "/ˈfiːtʃər/", "an important part or quality", "n.", "cet4", "Voice input is a useful feature."),
+      WordEntry("focus", "集中；焦点", "/ˈfoʊkəs/", "to give attention to one thing", "n. & v.", "cet4", "Focus on difficult words."),
+      WordEntry("frequent", "频繁的", "/ˈfriːkwənt/", "happening often", "adj.", "cet4;cet6", "Frequent review improves memory."),
+      WordEntry("identify", "识别；确认", "/aɪˈdentɪfaɪ/", "to recognize who or what something is", "v.", "cet4;cet6", "Identify the main meaning first."),
+      WordEntry("improve", "改进；提高", "/ɪmˈpruːv/", "to become better", "v.", "cet4", "Your listening will improve."),
+      WordEntry("include", "包括", "/ɪnˈkluːd/", "to have something as part of a group", "v.", "cet4", "The list includes common words."),
+      WordEntry("indicate", "表明；指出", "/ˈɪndɪkeɪt/", "to show that something exists or is true", "v.", "cet4;cet6", "The blue bar indicates progress."),
+      WordEntry("maintain", "保持；维护", "/meɪnˈteɪn/", "to keep something at the same level", "v.", "cet4;cet6", "Maintain a daily habit."),
+      WordEntry("method", "方法", "/ˈmeθəd/", "a way of doing something", "n.", "cet4", "Choose a method that fits you."),
+      WordEntry("obvious", "明显的", "/ˈɑːbviəs/", "easy to notice or understand", "adj.", "cet4", "The answer is obvious."),
+      WordEntry("practice", "练习；实践", "/ˈpræktɪs/", "repeated activity to improve skill", "n. & v.", "cet4", "Practice speaking aloud."),
+      WordEntry("predict", "预测", "/prɪˈdɪkt/", "to say what will happen", "v.", "cet4;cet6", "The schedule predicts your review date."),
+      WordEntry("process", "过程；处理", "/ˈprɑːses/", "a series of actions", "n. & v.", "cet4", "Learning is a process."),
+      WordEntry("recognize", "认出；承认", "/ˈrekəɡnaɪz/", "to know someone or something again", "v.", "cet4;cet6", "Do you recognize this word?"),
+      WordEntry("record", "记录；录音", "/ˈrekərd/", "a written or spoken account", "n. & v.", "cet4", "Tap record to practice pronunciation."),
+      WordEntry("reduce", "减少", "/rɪˈduːs/", "to make something smaller", "v.", "cet4", "Review can reduce forgetting."),
+      WordEntry("require", "需要；要求", "/rɪˈkwaɪər/", "to need something", "v.", "cet4", "Some features require permission."),
+      WordEntry("resource", "资源", "/ˈriːsɔːrs/", "something useful that can be used", "n.", "cet4;cet6", "A word list is a learning resource."),
+      WordEntry("schedule", "时间表；安排", "/ˈskedʒuːl/", "a plan of activities and times", "n. & v.", "cet4", "The app builds a review schedule."),
+      WordEntry("select", "选择", "/sɪˈlekt/", "to choose something", "v.", "cet4", "Select a file to import."),
+      WordEntry("significant", "重要的；显著的", "/sɪɡˈnɪfɪkənt/", "large or important enough to notice", "adj.", "cet4;cet6", "Daily effort creates significant change."),
+      WordEntry("structure", "结构", "/ˈstrʌktʃər/", "the way parts are arranged", "n.", "cet4;cet6", "A clear structure helps memory."),
+      WordEntry("translate", "翻译", "/trænsˈleɪt/", "to change words into another language", "v.", "cet4", "Translate the sentence into Chinese."),
+      WordEntry("unique", "独特的", "/juˈniːk/", "being the only one of its kind", "adj.", "cet4;cet6", "Every learner has a unique rhythm."),
+      WordEntry("update", "更新", "/ˌʌpˈdeɪt/", "to make something more modern or current", "v.", "cet4", "Update your word book by import."),
+      WordEntry("valid", "有效的；合理的", "/ˈvælɪd/", "acceptable or legally correct", "adj.", "cet6", "The file must contain valid words."),
+      WordEntry("visual", "视觉的", "/ˈvɪʒuəl/", "related to seeing", "adj.", "cet4;cet6", "The progress card gives visual feedback."),
+    )
+}
