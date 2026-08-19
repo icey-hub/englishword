@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -105,6 +106,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -195,13 +203,15 @@ fun MainScreen(modifier: Modifier = Modifier) {
         (context as? Activity)?.recreate()
       },
       onStartStudy = viewModel::startStudy,
+      onRevealStudyAnswer = viewModel::revealStudyAnswer,
       onChangeDailyGoal = viewModel::changeDailyGoal,
       onResetDailyGoal = viewModel::resetDailyGoal,
       onOpenWord = viewModel::openWord,
       onUseHistory = viewModel::useHistory,
       onClearHistory = viewModel::clearHistory,
       onAddNotebook = viewModel::addToNotebook,
-      onIgnoreWord = viewModel::ignoreWord,
+      onRemoveNotebook = viewModel::removeFromNotebook,
+      onIgnoreStudyWord = viewModel::ignoreStudyWord,
       onGrade = viewModel::grade,
       onImport = viewModel::importWords,
       onImportSample = viewModel::importSampleWords,
@@ -242,13 +252,15 @@ data class MainActions(
   val onWordBook: (String) -> Unit,
   val onAppLanguage: (AppLanguage) -> Unit,
   val onStartStudy: () -> Unit,
+  val onRevealStudyAnswer: () -> Unit,
   val onChangeDailyGoal: (Int) -> Unit,
   val onResetDailyGoal: () -> Unit,
   val onOpenWord: (String) -> Unit,
   val onUseHistory: (String) -> Unit,
   val onClearHistory: () -> Unit,
   val onAddNotebook: (String) -> Unit,
-  val onIgnoreWord: (String) -> Unit,
+  val onRemoveNotebook: (String) -> Unit,
+  val onIgnoreStudyWord: (String) -> Unit,
   val onGrade: (String, StudyGrade) -> Unit,
   val onImport: (String?, String) -> Unit,
   val onImportSample: () -> Unit,
@@ -807,28 +819,50 @@ private fun StudyPage(state: MainUiState, actions: MainActions, onOpenWordBookPi
         }
       }
     }
+    if (state.studyPanel == StudyPanel.Session) {
+      item { StudyPanelContent(state, actions) }
+    }
     item { StudyPlanCard(state, actions, onOpenWordBookPicker) }
     item { Text(uiText("学习进度", "Study progress"), color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold) }
     item {
       DarkPanel {
-        MenuLine(Icons.Rounded.Article, uiText("单词列表", "Word list"), uiText("查看今日队列 ${state.studyQueue.size} / ${state.dailyNewGoal} 个", "Today's queue: ${state.studyQueue.size} / ${state.dailyNewGoal}")) { actions.onStudyPanel(StudyPanel.WordList) }
+        MenuLine(Icons.Rounded.Article, uiText("单词列表", "Word list"), uiText("查看完整今日队列，共 ${state.studyQueue.size} 个", "Full queue: ${state.studyQueue.size} cards")) { actions.onStudyPanel(StudyPanel.WordList) }
         Divider(color = Line)
         MenuLine(Icons.Rounded.BarChart, uiText("进度统计", "Progress"), uiText("掌握 ${state.stats.mastered} 个，学习中 ${state.stats.learning} 个", "${state.stats.mastered} mastered, ${state.stats.learning} learning")) { actions.onStudyPanel(StudyPanel.Stats) }
         Divider(color = Line)
         MenuLine(Icons.Rounded.Settings, uiText("学习设置", "Study settings"), uiText("每日新词 ${state.dailyNewGoal}，${studyOrderLabel(state.studyOrderMode)}，简单间隔复习", "${state.dailyNewGoal} new words, ${studyOrderLabel(state.studyOrderMode)}, spaced review")) { actions.onStudyPanel(StudyPanel.Settings) }
       }
     }
-    item {
-      StudyPanelContent(state, actions)
-    }
-    if (state.studyPanel == StudyPanel.Session) {
-      if (state.studyQueue.isEmpty()) {
-        item { EmptyHint(uiText("当前没有待学单词，导入词库后会自动生成学习队列。", "There are no words to study. Import a dictionary to build a queue.")) }
-      } else {
-        items(state.studyQueue, key = { it.word }) { word ->
-          StudyWordCard(word, actions)
+    when (state.studyPanel) {
+      StudyPanel.Session -> Unit
+      StudyPanel.WordList -> {
+        item {
+          DarkPanel {
+            Text(
+              uiText("单词列表（${state.studyQueue.size}）", "Word list (${state.studyQueue.size})"),
+              color = TextPrimary,
+              fontSize = 23.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+            if (state.studyQueue.isEmpty()) {
+              EmptyHint(uiText("今天没有到期复习或可学新词。", "There are no due reviews or available new words today."))
+            }
+          }
+        }
+        itemsIndexed(state.studyQueue, key = { _, word -> word.word }) { index, word ->
+          Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(SurfaceA).clickable { actions.onOpenWord(word.word) }.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("${index + 1}", color = TextSecondary, fontSize = 14.sp, modifier = Modifier.width(34.dp))
+            Column(Modifier.weight(1f)) {
+              Text(word.word, color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+              Text(word.translation, color = TextSecondary, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+          }
         }
       }
+      StudyPanel.Stats, StudyPanel.Settings -> item { StudyPanelContent(state, actions) }
     }
   }
 }
@@ -897,21 +931,8 @@ private fun MinePage(
 @Composable
 private fun StudyPanelContent(state: MainUiState, actions: MainActions) {
   when (state.studyPanel) {
-    StudyPanel.Session -> Text(uiText("今日队列", "Today's queue"), color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-    StudyPanel.WordList ->
-      DarkPanel {
-        Text(uiText("单词列表", "Word list"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(12.dp))
-        state.studyQueue.take(8).forEach { word ->
-          Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { actions.onOpenWord(word.word) }.padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(word.word, color = TextPrimary, fontSize = 18.sp, modifier = Modifier.weight(1f))
-            Text(word.translation, color = TextSecondary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.2f))
-          }
-        }
-      }
+    StudyPanel.Session -> StudySessionContent(state.studySession, actions)
+    StudyPanel.WordList -> Unit
     StudyPanel.Stats ->
       DarkPanel {
         Text(uiText("进度统计", "Progress"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
@@ -919,8 +940,17 @@ private fun StudyPanelContent(state: MainUiState, actions: MainActions) {
         ProgressLine(uiText("学习中", "Learning"), state.stats.learning, state.stats.total)
         ProgressLine(uiText("已掌握", "Mastered"), state.stats.mastered, state.stats.total)
         ProgressLine(uiText("未学习", "Unseen"), state.stats.unseen, state.stats.total)
+        ProgressLine(uiText("已忽略", "Ignored"), state.stats.ignored, state.stats.total)
         Spacer(Modifier.height(10.dp))
-        Text(uiText("待复习 ${state.stats.dueReview} 个，今日新词 ${state.stats.todayNew} 个。", "${state.stats.dueReview} due for review and ${state.stats.todayNew} new words today."), color = TextSecondary, fontSize = 16.sp)
+        Text(
+          uiText(
+            "今日新学 ${state.stats.newToday} 个，复习 ${state.stats.reviewedToday} 次，遗忘 ${state.stats.forgotToday} 次；当前待复习 ${state.stats.dueReview} 个。",
+            "${state.stats.newToday} new, ${state.stats.reviewedToday} reviews, and ${state.stats.forgotToday} forgotten today; ${state.stats.dueReview} currently due.",
+          ),
+          color = TextSecondary,
+          fontSize = 16.sp,
+          lineHeight = 23.sp,
+        )
       }
     StudyPanel.Settings ->
       DarkPanel {
@@ -989,7 +1019,7 @@ private fun SettingRow(label: String, value: String) {
 private fun StudyOrderButton(label: String, active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
   OutlinedButton(
     onClick = onClick,
-    modifier = modifier.height(46.dp),
+    modifier = modifier.heightIn(min = 48.dp).semantics { selected = active },
     shape = RoundedCornerShape(8.dp),
     border = BorderStroke(1.dp, if (active) Blue else Line),
     colors =
@@ -1150,7 +1180,7 @@ private fun NotebookRow(word: WordWithStudy, actions: MainActions) {
         Text(word.word, color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
         Text("${word.pos.ifBlank { "word" }} · ${word.translation}", color = TextSecondary, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
       }
-      IconButton(onClick = { actions.onIgnoreWord(word.word) }) {
+      IconButton(onClick = { actions.onRemoveNotebook(word.word) }) {
         Icon(Icons.Rounded.Close, contentDescription = uiText("移出", "Remove"), tint = TextSecondary)
       }
     }
@@ -1160,6 +1190,38 @@ private fun NotebookRow(word: WordWithStudy, actions: MainActions) {
 
 @Composable
 private fun StudyPlanCard(state: MainUiState, actions: MainActions, onOpenWordBookPicker: () -> Unit) {
+  val session = state.studySession
+  val sessionInProgress = session.phase == StudySessionPhase.QUESTION || session.phase == StudySessionPhase.ANSWER
+  val sessionAction: () -> Unit =
+    if (sessionInProgress) {
+      { actions.onStudyPanel(StudyPanel.Session) }
+    } else {
+      actions.onStartStudy
+    }
+  val actionLabel =
+    when (session.phase) {
+      StudySessionPhase.LOADING -> uiText("准备中", "Preparing")
+      StudySessionPhase.QUESTION, StudySessionPhase.ANSWER -> uiText("继续学习", "Continue")
+      StudySessionPhase.COMPLETED -> uiText("再学一轮", "Study again")
+      StudySessionPhase.EMPTY -> uiText("刷新队列", "Refresh queue")
+      StudySessionPhase.IDLE -> uiText("开始学习", "Start studying")
+    }
+  val statusLabel =
+    when (session.phase) {
+      StudySessionPhase.IDLE -> uiText("今日学习尚未开始", "Today's session has not started")
+      StudySessionPhase.LOADING -> uiText("正在准备学习队列", "Preparing your study queue")
+      StudySessionPhase.QUESTION, StudySessionPhase.ANSWER ->
+        uiText(
+          "学习进行中 ${session.completed} / ${session.totalCards}",
+          "Session in progress ${session.completed} / ${session.totalCards}",
+        )
+      StudySessionPhase.EMPTY -> uiText("今天暂无待学内容", "Nothing is due today")
+      StudySessionPhase.COMPLETED ->
+        uiText(
+          "本轮已完成 ${session.completed} 张卡片",
+          "Session complete: ${session.completed} cards",
+        )
+    }
   Card(
     colors = CardDefaults.cardColors(containerColor = SurfaceA),
     shape = RoundedCornerShape(8.dp),
@@ -1167,10 +1229,16 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions, onOpenWordBo
   ) {
     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (state.studyPanel == StudyPanel.Session) uiText("当前尚未打卡", "Not checked in yet") else studyPanelLabel(state.studyPanel), color = TextSecondary, fontSize = 19.sp)
+        Text(statusLabel, color = TextSecondary, fontSize = 17.sp, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
-        Text(uiText("去打卡", "Check in"), color = Blue, fontSize = 17.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { actions.onStartStudy() }.padding(4.dp))
-        Spacer(Modifier.weight(1f))
+        if (session.phase != StudySessionPhase.LOADING) {
+          Text(
+            actionLabel,
+            color = Blue,
+            fontSize = 17.sp,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = sessionAction).padding(4.dp),
+          )
+        }
       }
       Divider(color = Line)
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1230,56 +1298,228 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions, onOpenWordBo
           modifier = Modifier.weight(1f),
         )
       }
-      Row(verticalAlignment = Alignment.Bottom) {
-        StatNumber(state.stats.todayNew.toString(), uiText("待学新词", "New words"))
-        Spacer(Modifier.width(34.dp))
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+        StatNumber(state.stats.newToday.toString(), uiText("今日新学", "New today"))
         StatNumber(state.stats.dueReview.toString(), uiText("待复习", "Due review"))
-        Spacer(Modifier.weight(1f))
-        Button(
-          onClick = actions.onStartStudy,
-          modifier = Modifier.width(185.dp).height(58.dp),
-          shape = RoundedCornerShape(34.dp),
-          colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White),
-        ) {
-          Text(uiText("开始学习", "Start studying"), fontSize = 21.sp)
-        }
+        StatNumber(state.stats.reviewedToday.toString(), uiText("今日复习", "Reviewed"))
+      }
+      Button(
+        onClick = sessionAction,
+        enabled = session.phase != StudySessionPhase.LOADING,
+        modifier = Modifier.fillMaxWidth().height(56.dp),
+        shape = RoundedCornerShape(34.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White),
+      ) {
+        Text(actionLabel, fontSize = 20.sp)
       }
     }
   }
 }
 
 @Composable
-private fun StudyWordCard(word: WordWithStudy, actions: MainActions) {
-  DarkPanel {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Column(Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable { actions.onOpenWord(word.word) }.padding(vertical = 4.dp)) {
-        Text(word.word, color = TextPrimary, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-        Text(word.phonetic, color = TextSecondary, fontSize = 15.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(word.translation, color = TextPrimary, fontSize = 17.sp)
+private fun StudySessionContent(session: StudySessionUiState, actions: MainActions) {
+  when (session.phase) {
+    StudySessionPhase.IDLE ->
+      DarkPanel {
+        Text(uiText("单卡学习", "Single-card study"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+        EmptyHint(uiText("开始后会固定本轮队列，每次只显示一张卡片。", "Starting creates a fixed queue and shows one card at a time."))
+        Button(
+          onClick = actions.onStartStudy,
+          colors = ButtonDefaults.buttonColors(containerColor = Blue),
+          shape = RoundedCornerShape(28.dp),
+          modifier = Modifier.fillMaxWidth().height(54.dp),
+        ) {
+          Text(uiText("开始学习", "Start studying"), fontSize = 19.sp)
+        }
       }
-      IconButton(onClick = { actions.onSpeak(word.word, 0.9f, TranslationLanguage.ENGLISH.languageTag) }) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = uiText("发音", "Pronounce"), tint = Blue)
+    StudySessionPhase.LOADING ->
+      DarkPanel {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+          CircularProgressIndicator(color = Blue, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+          Column {
+            Text(uiText("正在准备学习队列", "Preparing your study queue"), color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text(uiText("到期复习会优先，新词按今日剩余额度加入。", "Due reviews come first; new cards use today's remaining quota."), color = TextSecondary, fontSize = 14.sp)
+          }
+        }
       }
-    }
-    Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      TextButton(onClick = { actions.onAddNotebook(word.word) }, modifier = Modifier.weight(1f)) {
-        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = Blue, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(uiText("加入生词", "Add to notebook"), color = Blue)
+    StudySessionPhase.EMPTY ->
+      DarkPanel {
+        Text(uiText("今天的学习队列为空", "Today's study queue is empty"), color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        EmptyHint(uiText("没有到期复习，或今日新词额度已经用完。你也可以切换词书后再试。", "Nothing is due, or today's new-word quota is complete. You can also try another word book."))
+        OutlinedButton(
+          onClick = actions.onStartStudy,
+          colors = outlineButtonColors(),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(uiText("重新检查队列", "Check again"))
+        }
       }
-      TextButton(onClick = { actions.onIgnoreWord(word.word) }, modifier = Modifier.weight(1f)) {
-        Icon(Icons.Rounded.Close, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(uiText("忽略", "Ignore"), color = TextSecondary)
+    StudySessionPhase.COMPLETED ->
+      DarkPanel {
+        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Blue, modifier = Modifier.size(42.dp))
+        Spacer(Modifier.height(10.dp))
+        Text(
+          uiText("本轮学习完成", "Session complete"),
+          color = TextPrimary,
+          fontSize = 25.sp,
+          fontWeight = FontWeight.SemiBold,
+          modifier = Modifier.testTag("study-session-complete").semantics {
+            heading()
+            liveRegion = LiveRegionMode.Polite
+          },
+        )
+        Text(
+          uiText(
+            "共处理 ${session.completed} 张卡片${if (session.ignored > 0) "，忽略 ${session.ignored} 个" else ""}${if (session.retriedWords.isNotEmpty()) "，其中 ${session.retriedWords.size} 个单词在本轮重试一次" else ""}。",
+            "Processed ${session.completed} cards${if (session.ignored > 0) ", ignoring ${session.ignored}" else ""}${if (session.retriedWords.isNotEmpty()) ", with ${session.retriedWords.size} words retried once" else ""}.",
+          ),
+          color = TextSecondary,
+          fontSize = 16.sp,
+          lineHeight = 23.sp,
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+          StatNumber(session.forgot.toString(), uiText("不认识", "Forgot"))
+          StatNumber(session.familiar.toString(), uiText("模糊", "Familiar"))
+          StatNumber(session.known.toString(), uiText("认识", "Known"))
+        }
+        Spacer(Modifier.height(18.dp))
+        Button(
+          onClick = actions.onStartStudy,
+          colors = ButtonDefaults.buttonColors(containerColor = Blue),
+          shape = RoundedCornerShape(28.dp),
+          modifier = Modifier.fillMaxWidth().height(54.dp),
+        ) {
+          Text(uiText("再学一轮", "Study again"), fontSize = 19.sp)
+        }
       }
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      OutlinedButton(onClick = { actions.onGrade(word.word, StudyGrade.FORGOT) }, colors = outlineButtonColors(), modifier = Modifier.weight(1f)) { Text(uiText("不认识", "Forgot")) }
-      OutlinedButton(onClick = { actions.onGrade(word.word, StudyGrade.FAMILIAR) }, colors = outlineButtonColors(), modifier = Modifier.weight(1f)) { Text(uiText("模糊", "Familiar")) }
-      Button(onClick = { actions.onGrade(word.word, StudyGrade.KNOWN) }, colors = ButtonDefaults.buttonColors(containerColor = Blue), modifier = Modifier.weight(1f)) { Text(uiText("认识", "Known")) }
+    StudySessionPhase.QUESTION, StudySessionPhase.ANSWER -> {
+      val word = session.currentCard
+      if (word == null) {
+        DarkPanel { EmptyHint(uiText("学习卡片已失效，请重新开始。", "This study card is no longer available. Start again.")) }
+        return
+      }
+      val position = (session.currentIndex + 1).coerceAtMost(session.totalCards)
+      val progressDescription =
+        uiText(
+          "已完成 ${session.completed}，共 ${session.totalCards} 张",
+          "${session.completed} of ${session.totalCards} cards completed",
+        )
+      DarkPanel {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text(uiText("第 $position / ${session.totalCards} 张", "Card $position of ${session.totalCards}"), color = TextSecondary, fontSize = 15.sp, modifier = Modifier.weight(1f))
+          if (word.word in session.retriedWords && session.currentIndex >= session.cards.indexOfFirst { it.word == word.word }) {
+            Text(uiText("本轮重试", "Session retry"), color = Blue, fontSize = 14.sp)
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(
+          progress = { if (session.totalCards == 0) 0f else session.completed.toFloat() / session.totalCards.toFloat() },
+          modifier =
+            Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).semantics {
+              stateDescription = progressDescription
+            },
+          color = Blue,
+          trackColor = SurfaceB,
+        )
+        Spacer(Modifier.height(26.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text(
+              word.word,
+              color = TextPrimary,
+              fontSize = 34.sp,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.testTag("study-card-word").semantics { heading() },
+            )
+            if (word.phonetic.isNotBlank()) Text(word.phonetic, color = TextSecondary, fontSize = 17.sp)
+          }
+          IconButton(onClick = { actions.onSpeak(word.word, 0.9f, TranslationLanguage.ENGLISH.languageTag) }) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = uiText("朗读 ${word.word}", "Pronounce ${word.word}"), tint = Blue)
+          }
+        }
+        Spacer(Modifier.height(20.dp))
+        if (!session.answerRevealed) {
+          Text(
+            uiText("先回忆这个单词的含义，再查看答案。", "Recall the meaning, then reveal the answer."),
+            color = TextSecondary,
+            fontSize = 17.sp,
+            lineHeight = 25.sp,
+          )
+          Spacer(Modifier.height(18.dp))
+          Button(
+            onClick = actions.onRevealStudyAnswer,
+            colors = ButtonDefaults.buttonColors(containerColor = Blue),
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier.fillMaxWidth().height(54.dp).testTag("study-reveal-answer"),
+          ) {
+            Text(uiText("查看答案", "Reveal answer"), fontSize = 19.sp)
+          }
+        } else {
+          Column(Modifier.fillMaxWidth().testTag("study-card-answer").clip(RoundedCornerShape(8.dp)).background(SurfaceB).padding(16.dp)) {
+            if (word.pos.isNotBlank()) Text(word.pos, color = Blue, fontSize = 14.sp)
+            Text(word.translation, color = TextPrimary, fontSize = 21.sp, lineHeight = 29.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+            if (word.definition.isNotBlank()) {
+              Spacer(Modifier.height(8.dp))
+              Text(word.definition, color = TextSecondary, fontSize = 16.sp, lineHeight = 24.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+            }
+            if (word.example.isNotBlank()) {
+              Spacer(Modifier.height(10.dp))
+              Text(word.example, color = TextSecondary.copy(alpha = 0.86f), fontSize = 15.sp, lineHeight = 23.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+          }
+          Spacer(Modifier.height(10.dp))
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { actions.onAddNotebook(word.word) }, enabled = !session.isSubmitting, modifier = Modifier.weight(1f)) {
+              Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = Blue, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(uiText("收藏", "Save"), color = Blue, maxLines = 1)
+            }
+            TextButton(onClick = { actions.onOpenWord(word.word) }, enabled = !session.isSubmitting, modifier = Modifier.weight(1f)) {
+              Text(uiText("词典", "Dictionary"), color = TextSecondary, maxLines = 1)
+            }
+            TextButton(onClick = { actions.onIgnoreStudyWord(word.word) }, enabled = !session.isSubmitting, modifier = Modifier.weight(1f)) {
+              Text(uiText("忽略", "Ignore"), color = TextSecondary, maxLines = 1)
+            }
+          }
+          Spacer(Modifier.height(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+              onClick = { actions.onGrade(word.word, StudyGrade.FORGOT) },
+              enabled = !session.isSubmitting,
+              colors = outlineButtonColors(),
+              contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("study-grade-forgot"),
+            ) { Text(uiText("不认识", "Forgot"), maxLines = 1, fontSize = 14.sp) }
+            OutlinedButton(
+              onClick = { actions.onGrade(word.word, StudyGrade.FAMILIAR) },
+              enabled = !session.isSubmitting,
+              colors = outlineButtonColors(),
+              contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("study-grade-familiar"),
+            ) { Text(uiText("模糊", "Familiar"), maxLines = 1, fontSize = 14.sp) }
+            Button(
+              onClick = { actions.onGrade(word.word, StudyGrade.KNOWN) },
+              enabled = !session.isSubmitting,
+              colors = ButtonDefaults.buttonColors(containerColor = Blue),
+              contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("study-grade-known"),
+            ) { Text(uiText("认识", "Known"), maxLines = 1, fontSize = 14.sp) }
+          }
+          if (session.isSubmitting) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+              Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+              horizontalArrangement = Arrangement.Center,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              CircularProgressIndicator(color = Blue, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+              Spacer(Modifier.width(10.dp))
+              Text(uiText("正在保存…", "Saving…"), color = TextSecondary, fontSize = 14.sp)
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -1591,13 +1831,15 @@ private fun previewActions() =
     onWordBook = {},
     onAppLanguage = {},
     onStartStudy = {},
+    onRevealStudyAnswer = {},
     onChangeDailyGoal = {},
     onResetDailyGoal = {},
     onOpenWord = {},
     onUseHistory = {},
     onClearHistory = {},
     onAddNotebook = {},
-    onIgnoreWord = {},
+    onRemoveNotebook = {},
+    onIgnoreStudyWord = {},
     onGrade = { _, _ -> },
     onImport = { _, _ -> },
     onImportSample = {},

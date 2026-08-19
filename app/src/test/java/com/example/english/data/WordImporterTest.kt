@@ -59,6 +59,19 @@ class WordImporterTest {
   }
 
   @Test
+  fun parseCsv_normalizesEscapedWhitespaceFromDictionaryExports() {
+    val csv =
+      "word,translation,definition\n" +
+        "alpha,first\\rsecond,one\\ntwo"
+
+    val (words, skipped) = WordImporter.parse("escaped.csv", csv)
+
+    assertEquals(0, skipped)
+    assertEquals("first second", words.single().translation)
+    assertEquals("one two", words.single().definition)
+  }
+
+  @Test
   fun parseCsv_countsNormalizedDuplicatesAsSkipped() {
     val (words, skipped) =
       WordImporter.parse(

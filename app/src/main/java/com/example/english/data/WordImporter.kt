@@ -221,6 +221,7 @@ object WordImporter {
   private fun cleanField(value: String): String =
     value
       .replace(Regex("<[^>]+>"), "")
+      .replace(Regex("\\\\[rnt]"), " ")
       .replace('\uFFFD', ' ')
       .replace(Regex("[\\t\\r\\n ]+"), " ")
       .trim()

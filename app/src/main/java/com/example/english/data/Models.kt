@@ -88,6 +88,16 @@ data class StudyRecord(
   val updatedAt: Long = System.currentTimeMillis(),
 )
 
+data class StudyEvent(
+  val word: String,
+  val grade: StudyGrade,
+  val reviewedAt: Long,
+  val wasNew: Boolean,
+  val previousStage: Int,
+  val nextStage: Int,
+  val nextReviewDate: String,
+)
+
 data class SearchHistory(
   val query: String,
   val timestamp: Long = System.currentTimeMillis(),
@@ -115,10 +125,13 @@ data class DailyQuote(
 )
 
 data class StudyStats(
-  val todayNew: Int,
+  val newToday: Int,
+  val reviewedToday: Int,
+  val forgotToday: Int,
   val dueReview: Int,
   val learning: Int,
   val mastered: Int,
+  val ignored: Int = 0,
   val total: Int,
   val unseen: Int,
 )

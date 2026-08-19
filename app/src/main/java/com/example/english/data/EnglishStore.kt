@@ -49,6 +49,8 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       """.trimIndent(),
     )
     createWordBookSchema(db)
+    createStudyEventSchema(db)
+    createNotebookSchema(db)
     seedBuiltinWordBooks(db)
     createIndexes(db)
   }
@@ -59,7 +61,14 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       seedBuiltinWordBooks(db)
       rebuildBuiltinLinks(db)
     }
-    if (oldVersion < 3) createIndexes(db)
+    if (oldVersion < 4) {
+      createStudyEventSchema(db)
+      createNotebookSchema(db)
+      normalizeLegacyWordFields(db)
+      normalizeLegacyStudyRecords(db)
+      migrateLegacyNotebook(db)
+      createIndexes(db)
+    }
   }
 
   private fun createWordBookSchema(db: SQLiteDatabase) {
@@ -86,6 +95,70 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
           word TEXT NOT NULL,
           PRIMARY KEY (bookId, word)
         )
+      """.trimIndent(),
+    )
+  }
+
+  private fun createStudyEventSchema(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+        CREATE TABLE IF NOT EXISTS study_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          word TEXT NOT NULL,
+          grade TEXT NOT NULL,
+          reviewedAt INTEGER NOT NULL,
+          wasNew INTEGER NOT NULL DEFAULT 0,
+          previousStage INTEGER NOT NULL,
+          nextStage INTEGER NOT NULL,
+          nextReviewDate TEXT NOT NULL
+        )
+      """.trimIndent(),
+    )
+  }
+
+  private fun createNotebookSchema(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+        CREATE TABLE IF NOT EXISTS notebook_words (
+          word TEXT PRIMARY KEY NOT NULL,
+          addedAt INTEGER NOT NULL
+        )
+      """.trimIndent(),
+    )
+  }
+
+  private fun normalizeLegacyStudyRecords(db: SQLiteDatabase) {
+    db.execSQL("UPDATE study_records SET status = 'LEARNING' WHERE status = 'NEW'")
+    db.execSQL("UPDATE study_records SET stage = 0 WHERE stage < 0")
+    db.execSQL("UPDATE study_records SET stage = 4 WHERE stage > 4")
+  }
+
+  private fun normalizeLegacyWordFields(db: SQLiteDatabase) {
+    listOf("translation", "definition", "example").forEach { column ->
+      db.execSQL(
+        """
+          UPDATE words SET $column = trim(
+            replace(
+              replace(
+                replace(
+                  replace(replace(replace($column, '\r', ' '), '\n', ' '), '\t', ' '),
+                  char(13), ' '
+                ),
+                char(10), ' '
+              ),
+              char(9), ' '
+            )
+          )
+        """.trimIndent(),
+      )
+    }
+  }
+
+  private fun migrateLegacyNotebook(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+        INSERT OR IGNORE INTO notebook_words(word, addedAt)
+        SELECT word, addedAt FROM study_records WHERE status != 'IGNORED'
       """.trimIndent(),
     )
   }
@@ -135,6 +208,9 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     db.execSQL("CREATE INDEX IF NOT EXISTS index_word_book_words_book ON word_book_words(bookId)")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_word_book_words_word ON word_book_words(word)")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_study_status_review ON study_records(status, reviewDate)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_study_events_reviewed ON study_events(reviewedAt)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_study_events_word ON study_events(word)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_notebook_added ON notebook_words(addedAt DESC)")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_history_timestamp ON search_history(timestamp DESC)")
   }
 
@@ -267,6 +343,84 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     notifyChange()
   }
 
+  fun recordStudyResult(record: StudyRecord, event: StudyEvent) {
+    require(record.word == event.word) { "Study record and event must refer to the same word" }
+    require(record.stage == event.nextStage) { "Study record and event must have the same next stage" }
+    require(record.reviewDate == event.nextReviewDate) { "Study record and event must have the same review date" }
+    require(record.stage in 0..4) { "Study stage must be between 0 and 4" }
+
+    writableDatabase.transaction {
+      require(scalarInt("SELECT COUNT(*) FROM words WHERE word = ?", arrayOf(record.word)) == 1) {
+        "Cannot record a study result for an unknown word"
+      }
+      insertWithOnConflict("study_records", null, record.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
+      insertOrThrow("study_events", null, event.toValues())
+    }
+    notifyChange()
+  }
+
+  fun gradeWord(word: String, grade: StudyGrade, reviewedAt: Long): Boolean {
+    val recorded =
+      writableDatabase.transactionResult {
+        val current =
+          rawQuery(SELECT_WORD_JOIN + " WHERE words.word = ?", arrayOf(word))
+            .use { cursor -> if (cursor.moveToFirst()) cursor.toWordWithStudy() else null }
+            ?: return@transactionResult false
+        val previousStage = (current.stage ?: 0).coerceIn(0, 4)
+        val decision = ReviewScheduler.schedule(previousStage, grade, reviewedAt)
+        val wasNew = current.status == null || current.status == StudyStatus.NEW
+        val record =
+          StudyRecord(
+            word = word,
+            status = decision.status,
+            stage = decision.stage,
+            reviewDate = decision.reviewDate,
+            addedAt = current.addedAt ?: reviewedAt,
+            updatedAt = reviewedAt,
+          )
+        val event =
+          StudyEvent(
+            word = word,
+            grade = grade,
+            reviewedAt = reviewedAt,
+            wasNew = wasNew,
+            previousStage = previousStage,
+            nextStage = decision.stage,
+            nextReviewDate = decision.reviewDate,
+          )
+        insertWithOnConflict("study_records", null, record.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
+        insertOrThrow("study_events", null, event.toValues())
+        true
+      }
+    if (recorded) notifyChange()
+    return recorded
+  }
+
+  fun addToNotebook(word: String, addedAt: Long = System.currentTimeMillis()): Boolean {
+    if (readableDatabase.scalarInt("SELECT COUNT(*) FROM words WHERE word = ?", arrayOf(word)) == 0) return false
+    val inserted =
+      writableDatabase.insertWithOnConflict(
+        "notebook_words",
+        null,
+        ContentValues().apply {
+          put("word", word)
+          put("addedAt", addedAt)
+        },
+        SQLiteDatabase.CONFLICT_IGNORE,
+      ) != -1L
+    if (inserted) notifyChange()
+    return inserted
+  }
+
+  fun removeFromNotebook(word: String): Boolean {
+    val removed = writableDatabase.delete("notebook_words", "word = ?", arrayOf(word)) > 0
+    if (removed) notifyChange()
+    return removed
+  }
+
+  fun isInNotebook(word: String): Boolean =
+    readableDatabase.scalarInt("SELECT COUNT(*) FROM notebook_words WHERE word = ?", arrayOf(word)) > 0
+
   fun upsertHistory(history: SearchHistory) {
     writableDatabase.insertWithOnConflict("search_history", null, history.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
     notifyChange()
@@ -296,6 +450,30 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     readableDatabase.scalarInt(
       "SELECT COUNT(*) FROM study_records JOIN word_book_words ON study_records.word = word_book_words.word WHERE reviewDate <= ? AND status != ? AND word_book_words.bookId = ?",
       arrayOf(date, StudyStatus.IGNORED.name, bookId),
+    )
+
+  fun countStudyEvents(startInclusive: Long, endExclusive: Long): Int =
+    readableDatabase.scalarInt(
+      "SELECT COUNT(*) FROM study_events WHERE reviewedAt >= ? AND reviewedAt < ?",
+      arrayOf(startInclusive.toString(), endExclusive.toString()),
+    )
+
+  fun countReviewedStudyEvents(startInclusive: Long, endExclusive: Long): Int =
+    readableDatabase.scalarInt(
+      "SELECT COUNT(*) FROM study_events WHERE reviewedAt >= ? AND reviewedAt < ? AND wasNew = 0",
+      arrayOf(startInclusive.toString(), endExclusive.toString()),
+    )
+
+  fun countNewStudyEvents(startInclusive: Long, endExclusive: Long): Int =
+    readableDatabase.scalarInt(
+      "SELECT COUNT(*) FROM study_events WHERE reviewedAt >= ? AND reviewedAt < ? AND wasNew = 1",
+      arrayOf(startInclusive.toString(), endExclusive.toString()),
+    )
+
+  fun countForgotStudyEvents(startInclusive: Long, endExclusive: Long): Int =
+    readableDatabase.scalarInt(
+      "SELECT COUNT(*) FROM study_events WHERE reviewedAt >= ? AND reviewedAt < ? AND grade = ?",
+      arrayOf(startInclusive.toString(), endExclusive.toString(), StudyGrade.FORGOT.name),
     )
 
   fun exactWord(word: String): WordWithStudy? =
@@ -330,18 +508,17 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
   fun notebook(filter: String, newestFirst: Boolean): List<WordWithStudy> {
     val where =
       if (filter.isBlank()) {
-        "WHERE study_records.status != ?"
+        ""
       } else {
-        "WHERE study_records.status != ? AND (words.word LIKE ? ESCAPE '\' OR words.translation LIKE ? ESCAPE '\' OR words.definition LIKE ? ESCAPE '\')"
+        "WHERE words.word LIKE ? ESCAPE '\' OR words.translation LIKE ? ESCAPE '\' OR words.definition LIKE ? ESCAPE '\'"
       }
-    val args =
-      if (filter.isBlank()) arrayOf(StudyStatus.IGNORED.name) else arrayOf(StudyStatus.IGNORED.name, filter, filter, filter)
+    val args = if (filter.isBlank()) emptyArray() else arrayOf(filter, filter, filter)
     return readableDatabase
       .rawQuery(
-        SELECT_WORD_JOIN +
+        SELECT_NOTEBOOK_JOIN +
           """
             $where
-            ORDER BY ${if (newestFirst) "study_records.addedAt DESC" else "words.word ASC"}
+            ORDER BY ${if (newestFirst) "notebook_words.addedAt DESC" else "words.word ASC"}
           """.trimIndent(),
         args,
       )
@@ -429,6 +606,17 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       put("updatedAt", updatedAt)
     }
 
+  private fun StudyEvent.toValues() =
+    ContentValues().apply {
+      put("word", word)
+      put("grade", grade.name)
+      put("reviewedAt", reviewedAt)
+      put("wasNew", if (wasNew) 1 else 0)
+      put("previousStage", previousStage)
+      put("nextStage", nextStage)
+      put("nextReviewDate", nextReviewDate)
+    }
+
   private fun SearchHistory.toValues() =
     ContentValues().apply {
       put("query", query)
@@ -443,6 +631,17 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     try {
       block()
       setTransactionSuccessful()
+    } finally {
+      endTransaction()
+    }
+  }
+
+  private inline fun <T> SQLiteDatabase.transactionResult(block: SQLiteDatabase.() -> T): T {
+    beginTransaction()
+    return try {
+      val result = block()
+      setTransactionSuccessful()
+      result
     } finally {
       endTransaction()
     }
@@ -487,7 +686,7 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
   }
 
   companion object {
-    private const val DATABASE_VERSION = 3
+    private const val DATABASE_VERSION = 4
     private const val SELECT_WORD_JOIN =
       """
         SELECT words.word, words.translation, words.phonetic, words.definition, words.pos, words.tag, words.example, words.source,
@@ -501,6 +700,14 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
                study_records.status, study_records.stage, study_records.reviewDate, study_records.addedAt
         FROM words
         INNER JOIN word_book_words ON words.word = word_book_words.word AND word_book_words.bookId = ?
+        LEFT JOIN study_records ON words.word = study_records.word
+      """
+    private const val SELECT_NOTEBOOK_JOIN =
+      """
+        SELECT words.word, words.translation, words.phonetic, words.definition, words.pos, words.tag, words.example, words.source,
+               study_records.status, study_records.stage, study_records.reviewDate, notebook_words.addedAt AS addedAt
+        FROM notebook_words
+        INNER JOIN words ON notebook_words.word = words.word
         LEFT JOIN study_records ON words.word = study_records.word
       """
 

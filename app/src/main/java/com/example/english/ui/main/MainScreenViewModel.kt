@@ -16,6 +16,7 @@ import com.codex.english.data.TranslationLanguage
 import com.codex.english.data.WordBook
 import com.codex.english.data.WordBookCatalog
 import com.codex.english.data.WordWithStudy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,7 +49,8 @@ data class MainUiState(
   val history: List<String> = emptyList(),
   val notebook: List<WordWithStudy> = emptyList(),
   val studyQueue: List<WordWithStudy> = emptyList(),
-  val stats: StudyStats = StudyStats(todayNew = 90, dueReview = 0, learning = 0, mastered = 0, total = 0, unseen = 0),
+  val studySession: StudySessionUiState = StudySessionUiState(),
+  val stats: StudyStats = StudyStats(newToday = 0, reviewedToday = 0, forgotToday = 0, dueReview = 0, learning = 0, mastered = 0, ignored = 0, total = 0, unseen = 0),
   val snackbar: String? = null,
   val initialized: Boolean = false,
 ) {
@@ -104,6 +106,8 @@ class MainScreenViewModel(
   private val snackbar = MutableStateFlow<String?>(null)
   private val initialized = MutableStateFlow(false)
   private val refreshQueueSignal = MutableStateFlow(0)
+  private val studySession = MutableStateFlow(StudySessionUiState())
+  private var studySessionGeneration = 0
 
   private val searchResults =
     combine(dictionaryQuery, settingsStore.settings) { query, settings -> query to settings.wordBookId }
@@ -146,6 +150,7 @@ class MainScreenViewModel(
       studyQueue,
       stats,
       repository.wordBooks(),
+      studySession,
       snackbar,
       initialized,
     ) { values ->
@@ -173,10 +178,11 @@ class MainScreenViewModel(
         history = values[13] as List<String>,
         notebook = values[14] as List<WordWithStudy>,
         studyQueue = values[15] as List<WordWithStudy>,
-        stats = (values[16] as StudyStats).copy(todayNew = settings.dailyNewGoal),
+        stats = values[16] as StudyStats,
         wordBooks = values[17] as List<WordBook>,
-        snackbar = values[18] as String?,
-        initialized = values[19] as Boolean,
+        studySession = values[18] as StudySessionUiState,
+        snackbar = values[19] as String?,
+        initialized = values[20] as Boolean,
       )
     }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MainUiState())
@@ -218,6 +224,7 @@ class MainScreenViewModel(
         return@launch
       }
       if (settingsStore.current.wordBookId == selected.id) return@launch
+      resetStudySession()
       settingsStore.setWordBookId(selected.id)
       refreshStudyQueue()
       snackbar.value =
@@ -245,18 +252,23 @@ class MainScreenViewModel(
       snackbar.value = message("每日新词范围为 10 到 200", "Daily new words must be between 10 and 200")
       return
     }
+    resetStudySession()
     settingsStore.setDailyNewGoal(next)
     refreshStudyQueue()
     snackbar.value = message("每日新词已调整为 $next 个", "Daily new words set to $next")
   }
 
   fun resetDailyGoal() {
+    if (settingsStore.current.dailyNewGoal == 90) return
+    resetStudySession()
     settingsStore.setDailyNewGoal(90)
     refreshStudyQueue()
     snackbar.value = message("每日新词已恢复为 90 个", "Daily new words reset to 90")
   }
 
   fun selectStudyOrderMode(mode: StudyOrderMode) {
+    if (settingsStore.current.studyOrderMode == mode) return
+    resetStudySession()
     settingsStore.setStudyOrderMode(mode)
     refreshStudyQueue()
     snackbar.value = message("学习顺序已切换为${mode.labelText()}", "Study order changed to ${mode.englishLabel()}")
@@ -381,43 +393,138 @@ class MainScreenViewModel(
     }
   }
 
-  fun ignoreWord(word: String) {
+  fun removeFromNotebook(word: String) {
     viewModelScope.launch {
-      repository.ignoreWord(word)
-      snackbar.value = message("已忽略：$word", "Ignored: $word")
-      refreshStudyQueue()
+      repository.removeFromNotebook(word)
+      snackbar.value = message("已移出生词本：$word", "Removed from notebook: $word")
     }
   }
 
-  fun grade(word: String, grade: StudyGrade) {
+  fun ignoreStudyWord(word: String) {
+    val session = studySession.value
+    val submitting = StudySessionReducer.beginSubmission(session, word) ?: return
+    val card = requireNotNull(submitting.currentCard)
+
+    val generation = studySessionGeneration
+    val submittedIndex = session.currentIndex
+    studySession.value = submitting
     viewModelScope.launch {
-      repository.grade(word, grade)
-      snackbar.value = when (grade) {
-        StudyGrade.FORGOT -> message("已安排今天复习", "Scheduled for review today")
-        StudyGrade.FAMILIAR -> message("已安排间隔复习", "Scheduled for spaced review")
-        StudyGrade.KNOWN -> message("已标记掌握", "Marked as mastered")
+      try {
+        repository.ignoreWord(card.word)
+        if (generation != studySessionGeneration) return@launch
+
+        val active = studySession.value
+        if (
+          active.phase != StudySessionPhase.ANSWER ||
+          active.currentIndex != submittedIndex ||
+          active.currentCard?.word != card.word
+        ) return@launch
+
+        studySession.value = StudySessionReducer.recordIgnored(active)
+        snackbar.value = message("已忽略：${card.word}", "Ignored: ${card.word}")
+        refreshStudyQueue()
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        if (generation == studySessionGeneration) {
+          studySession.value = studySession.value.copy(isSubmitting = false)
+          snackbar.value =
+            message(
+              "忽略单词失败：${error.message ?: "未知错误"}",
+              "Could not ignore the word: ${error.message ?: "unknown error"}",
+            )
+        }
       }
-      refreshStudyQueue()
+    }
+  }
+
+  fun revealStudyAnswer() {
+    studySession.value = StudySessionReducer.reveal(studySession.value)
+  }
+
+  fun grade(word: String, grade: StudyGrade) {
+    val session = studySession.value
+    val submitting = StudySessionReducer.beginSubmission(session, word)
+    if (submitting == null) {
+      if (session.phase == StudySessionPhase.QUESTION) {
+        snackbar.value = message("请先查看答案再评分", "Reveal the answer before grading")
+      }
+      return
+    }
+    val card = requireNotNull(submitting.currentCard)
+
+    val generation = studySessionGeneration
+    val submittedIndex = session.currentIndex
+    studySession.value = submitting
+    viewModelScope.launch {
+      try {
+        repository.grade(card.word, grade)
+        if (generation != studySessionGeneration) return@launch
+
+        val active = studySession.value
+        if (
+          active.phase != StudySessionPhase.ANSWER ||
+          active.currentIndex != submittedIndex ||
+          active.currentCard?.word != card.word
+        ) {
+          return@launch
+        }
+
+        val shouldRetry = grade == StudyGrade.FORGOT && card.word !in active.retriedWords
+        studySession.value = StudySessionReducer.recordGrade(active, grade)
+        if (shouldRetry) {
+          snackbar.value = message("已加入本轮末尾再复习一次", "Added once more at the end of this session")
+        }
+        refreshStudyQueue()
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        if (generation == studySessionGeneration) {
+          studySession.value = studySession.value.copy(isSubmitting = false)
+          snackbar.value =
+            message(
+              "保存学习结果失败：${error.message ?: "未知错误"}",
+              "Could not save the study result: ${error.message ?: "unknown error"}",
+            )
+        }
+      }
     }
   }
 
   fun startStudy() {
     studyPanel.value = StudyPanel.Session
     selectedTab.value = AppTab.Study
+    val generation = ++studySessionGeneration
+    studySession.value = StudySessionUiState(phase = StudySessionPhase.LOADING)
     viewModelScope.launch {
-      val settings = settingsStore.current
-      val queue = repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode, settings.wordBookId)
-      refreshStudyQueue()
-      snackbar.value =
-        queue.firstOrNull()?.word?.let { message("开始学习：$it", "Starting with: $it") }
-          ?: message("暂无学习队列，请先导入词库", "No study queue is available. Import a dictionary first.")
+      try {
+        val settings = settingsStore.current
+        val queue = repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode, settings.wordBookId)
+        if (generation != studySessionGeneration) return@launch
+        studySession.value = StudySessionReducer.start(queue)
+        refreshStudyQueue()
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        if (generation == studySessionGeneration) {
+          studySession.value = StudySessionUiState()
+          snackbar.value =
+            message(
+              "无法开始学习：${error.message ?: "未知错误"}",
+              "Could not start studying: ${error.message ?: "unknown error"}",
+            )
+        }
+      }
     }
   }
 
   fun importWords(fileName: String?, content: String) {
     viewModelScope.launch {
       val report: ImportReport = repository.importWords(fileName, content)
-      report.bookId?.let(settingsStore::setWordBookId)
+      report.bookId?.let { bookId ->
+        if (settingsStore.current.wordBookId != bookId) resetStudySession()
+        settingsStore.setWordBookId(bookId)
+      }
       lastImportMessage.value =
         message(
           "${report.message}，跳过 ${report.skipped} 条",
@@ -431,7 +538,10 @@ class MainScreenViewModel(
   fun importSampleWords() {
     viewModelScope.launch {
       val report = repository.importWords("sample.csv", sampleCsv, "user.sample")
-      report.bookId?.let(settingsStore::setWordBookId)
+      report.bookId?.let { bookId ->
+        if (settingsStore.current.wordBookId != bookId) resetStudySession()
+        settingsStore.setWordBookId(bookId)
+      }
       lastImportMessage.value = message("${report.message}，跳过 ${report.skipped} 条", "Imported ${report.imported} sample words; skipped ${report.skipped}")
       dictionaryQuery.value = "innovation"
       selectedTab.value = AppTab.Dictionary
@@ -463,6 +573,11 @@ class MainScreenViewModel(
 
   fun refreshStudyQueue() {
     refreshQueueSignal.value += 1
+  }
+
+  private fun resetStudySession() {
+    studySessionGeneration += 1
+    studySession.value = StudySessionUiState()
   }
 
   private fun proofread(text: String): String {

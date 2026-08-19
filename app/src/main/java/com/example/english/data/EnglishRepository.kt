@@ -65,15 +65,24 @@ class EnglishRepository(private val store: EnglishStore) {
 
   fun stats(bookId: String = WordBookCatalog.ALL_ID): Flow<StudyStats> =
     store.changes.onStart { emit(store.changes.value) }.map {
+      val nowMillis = System.currentTimeMillis()
+      val startOfDay = EnglishDates.startOfDayMillis(nowMillis)
+      val startOfNextDay = EnglishDates.startOfNextDayMillis(nowMillis)
       val total = store.countWords(bookId)
-      val tracked = store.countTracked(bookId)
+      val learning = store.countByStatus(StudyStatus.LEARNING, bookId)
+      val mastered = store.countByStatus(StudyStatus.MASTERED, bookId)
+      val ignored = store.countByStatus(StudyStatus.IGNORED, bookId)
       StudyStats(
-        todayNew = dailyNewLimit,
-        dueReview = store.countDue(EnglishDates.todayIso(), bookId),
-        learning = store.countByStatus(StudyStatus.LEARNING, bookId),
-        mastered = store.countByStatus(StudyStatus.MASTERED, bookId),
+        newToday = store.countNewStudyEvents(startOfDay, startOfNextDay),
+        reviewedToday = store.countReviewedStudyEvents(startOfDay, startOfNextDay),
+        forgotToday = store.countForgotStudyEvents(startOfDay, startOfNextDay),
+        // Reviews are global, matching nextStudyQueue even when a specific new-word book is selected.
+        dueReview = store.countDue(EnglishDates.todayIso(nowMillis), WordBookCatalog.ALL_ID),
+        learning = learning,
+        mastered = mastered,
+        ignored = ignored,
         total = total,
-        unseen = (total - tracked).coerceAtLeast(0),
+        unseen = (total - learning - mastered - ignored).coerceAtLeast(0),
       )
     }.flowOn(Dispatchers.IO)
 
@@ -91,53 +100,60 @@ class EnglishRepository(private val store: EnglishStore) {
   suspend fun addToNotebook(word: String) =
     withContext(Dispatchers.IO) {
       val cleaned = word.trim().lowercase()
-      if (cleaned.isNotBlank()) {
-        val now = System.currentTimeMillis()
-        store.upsertStudy(StudyRecord(word = cleaned, status = StudyStatus.LEARNING, reviewDate = EnglishDates.todayIso(), updatedAt = now))
-      }
+      if (cleaned.isNotBlank()) store.addToNotebook(cleaned)
+    }
+
+  suspend fun removeFromNotebook(word: String) =
+    withContext(Dispatchers.IO) {
+      val cleaned = word.trim().lowercase()
+      if (cleaned.isNotBlank()) store.removeFromNotebook(cleaned)
     }
 
   suspend fun ignoreWord(word: String) =
     withContext(Dispatchers.IO) {
       val cleaned = word.trim().lowercase()
-      if (cleaned.isNotBlank()) {
-        store.upsertStudy(StudyRecord(word = cleaned, status = StudyStatus.IGNORED, reviewDate = EnglishDates.todayIso(), updatedAt = System.currentTimeMillis()))
-      }
+      if (cleaned.isBlank()) return@withContext
+      val current = store.exactWord(cleaned) ?: return@withContext
+      val nowMillis = System.currentTimeMillis()
+      store.upsertStudy(
+        StudyRecord(
+          word = cleaned,
+          status = StudyStatus.IGNORED,
+          stage = current.stage ?: 0,
+          reviewDate = current.reviewDate ?: EnglishDates.todayIso(nowMillis),
+          addedAt = current.addedAt ?: nowMillis,
+          updatedAt = nowMillis,
+        ),
+      )
     }
 
   suspend fun nextStudyQueue(
     limit: Int = dailyNewLimit,
     orderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
     bookId: String = WordBookCatalog.ALL_ID,
+    nowMillis: Long = System.currentTimeMillis(),
   ): List<WordWithStudy> =
     withContext(Dispatchers.IO) {
       // Reviews are a global commitment: switching the source for new words must not hide due cards.
-      val due = store.dueWords(EnglishDates.todayIso(), limit, WordBookCatalog.ALL_ID)
+      val startOfDay = EnglishDates.startOfDayMillis(nowMillis)
+      val startOfNextDay = EnglishDates.startOfNextDayMillis(nowMillis)
+      val remainingNew =
+        (limit.coerceAtLeast(0) - store.countNewStudyEvents(startOfDay, startOfNextDay))
+          .coerceAtLeast(0)
+      val due = store.dueWords(EnglishDates.todayIso(nowMillis), Int.MAX_VALUE, WordBookCatalog.ALL_ID)
       val dueQueue = if (orderMode == StudyOrderMode.RANDOM) due.shuffled() else due
-      if (dueQueue.size >= limit) dueQueue else dueQueue + store.nextNewWords(limit - dueQueue.size, orderMode, bookId)
+      dueQueue + store.nextNewWords(remainingNew, orderMode, bookId)
     }
 
-  suspend fun grade(word: String, grade: StudyGrade) =
+  suspend fun grade(
+    word: String,
+    grade: StudyGrade,
+    nowMillis: Long = System.currentTimeMillis(),
+  ) =
     withContext(Dispatchers.IO) {
       val cleaned = word.trim().lowercase()
       if (cleaned.isBlank()) return@withContext
-      val current = store.exactWord(cleaned)
-      val currentStage = current?.stage ?: 0
-      val nextStage =
-        when (grade) {
-          StudyGrade.FORGOT -> 0
-          StudyGrade.FAMILIAR -> (currentStage + 1).coerceAtMost(3)
-          StudyGrade.KNOWN -> (currentStage + 2).coerceAtMost(4)
-        }
-      val intervals = listOf(0L, 1L, 3L, 7L, 15L)
-      val nextDate = EnglishDates.plusDaysIso(intervals[nextStage])
-      val status =
-        when {
-          grade == StudyGrade.FORGOT -> StudyStatus.LEARNING
-          nextStage >= 4 -> StudyStatus.MASTERED
-          else -> StudyStatus.LEARNING
-        }
-      store.upsertStudy(StudyRecord(word = cleaned, status = status, stage = nextStage, reviewDate = nextDate, updatedAt = System.currentTimeMillis()))
+      store.gradeWord(cleaned, grade, nowMillis)
     }
 
   suspend fun importWords(fileName: String?, content: String, bookIdOverride: String? = null): ImportReport =

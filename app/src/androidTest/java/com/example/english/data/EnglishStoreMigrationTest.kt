@@ -7,6 +7,7 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,7 +41,7 @@ class EnglishStoreMigrationTest {
     val upgraded = EnglishStore(context, databaseName)
     val db = upgraded.writableDatabase
 
-    assertEquals(3, db.version)
+    assertEquals(4, db.version)
     assertEquals(1, db.count("words"))
     assertEquals(1, db.count("study_records"))
     assertEquals(1, db.count("search_history"))
@@ -52,6 +53,52 @@ class EnglishStoreMigrationTest {
     assertTrue("index_words_tag" in indexes)
     assertTrue("index_study_status_review" in indexes)
     assertTrue("index_history_timestamp" in indexes)
+    upgraded.close()
+  }
+
+  @Test
+  fun upgradeFromV3_createsStudyHistoryAndMigratesLegacyNotebookWithoutLosingProgress() {
+    context.deleteDatabase(databaseName)
+    databaseFile.parentFile?.mkdirs()
+    val v3 = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(databaseFile, null)
+    v3.execSQL("CREATE TABLE words (word TEXT PRIMARY KEY NOT NULL, translation TEXT NOT NULL, phonetic TEXT NOT NULL DEFAULT '', definition TEXT NOT NULL DEFAULT '', pos TEXT NOT NULL DEFAULT '', tag TEXT NOT NULL DEFAULT '', example TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'builtin')")
+    v3.execSQL("CREATE TABLE study_records (word TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL, stage INTEGER NOT NULL DEFAULT 0, reviewDate TEXT NOT NULL, addedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL)")
+    v3.execSQL("CREATE TABLE search_history (query TEXT PRIMARY KEY NOT NULL, timestamp INTEGER NOT NULL)")
+    v3.execSQL("CREATE TABLE word_books (id TEXT PRIMARY KEY NOT NULL, nameZh TEXT NOT NULL, nameEn TEXT NOT NULL, descriptionZh TEXT NOT NULL DEFAULT '', descriptionEn TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'builtin', enabled INTEGER NOT NULL DEFAULT 1, isBuiltin INTEGER NOT NULL DEFAULT 1, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL)")
+    v3.execSQL("CREATE TABLE word_book_words (bookId TEXT NOT NULL, word TEXT NOT NULL, PRIMARY KEY (bookId, word))")
+    v3.execSQL("INSERT INTO words(word, translation) VALUES('legacy-new', '旧\\r新词')")
+    v3.execSQL("INSERT INTO words(word, translation) VALUES('legacy-high', '高阶段')")
+    v3.execSQL("INSERT INTO words(word, translation) VALUES('legacy-ignored', '已忽略')")
+    v3.execSQL("INSERT INTO study_records(word, status, stage, reviewDate, addedAt, updatedAt) VALUES('legacy-new', 'NEW', -3, '2026-08-19', 11, 21)")
+    v3.execSQL("INSERT INTO study_records(word, status, stage, reviewDate, addedAt, updatedAt) VALUES('legacy-high', 'MASTERED', 99, '2026-09-01', 12, 22)")
+    v3.execSQL("INSERT INTO study_records(word, status, stage, reviewDate, addedAt, updatedAt) VALUES('legacy-ignored', 'IGNORED', 2, '2026-09-02', 13, 23)")
+    v3.version = 3
+    v3.close()
+
+    val upgraded = EnglishStore(context, databaseName)
+    val db = upgraded.writableDatabase
+
+    assertEquals(4, db.version)
+    assertEquals(setOf("study_events", "notebook_words"), db.tables("study_events", "notebook_words"))
+    assertEquals(0, db.count("study_events"))
+    assertEquals(setOf("legacy-new", "legacy-high"), db.textColumn("SELECT word FROM notebook_words", "word"))
+    assertFalse("legacy-ignored" in db.textColumn("SELECT word FROM notebook_words", "word"))
+
+    val normalizedNew = upgraded.exactWord("legacy-new")
+    assertEquals("旧 新词", normalizedNew?.translation)
+    assertEquals(StudyStatus.LEARNING, normalizedNew?.status)
+    assertEquals(0, normalizedNew?.stage)
+    assertEquals(11L, normalizedNew?.addedAt)
+    val normalizedHigh = upgraded.exactWord("legacy-high")
+    assertEquals(StudyStatus.MASTERED, normalizedHigh?.status)
+    assertEquals(4, normalizedHigh?.stage)
+    assertEquals("2026-09-01", normalizedHigh?.reviewDate)
+    assertEquals(12L, normalizedHigh?.addedAt)
+
+    val indexes = db.textColumn("SELECT name FROM sqlite_master WHERE type='index'", "name")
+    assertTrue("index_study_events_reviewed" in indexes)
+    assertTrue("index_study_events_word" in indexes)
+    assertTrue("index_notebook_added" in indexes)
     upgraded.close()
   }
 
@@ -107,5 +154,24 @@ class EnglishStoreMigrationTest {
     rawQuery("SELECT COUNT(*) FROM $table", null).use { cursor ->
       cursor.moveToFirst()
       cursor.getInt(0)
+    }
+
+  private fun android.database.sqlite.SQLiteDatabase.tables(vararg names: String): Set<String> =
+    textColumn(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN (${names.joinToString { "?" }})",
+      "name",
+      names,
+    )
+
+  private fun android.database.sqlite.SQLiteDatabase.textColumn(
+    sql: String,
+    column: String,
+    args: Array<out String> = emptyArray(),
+  ): Set<String> =
+    rawQuery(sql, args.map { it }.toTypedArray()).use { cursor ->
+      buildSet {
+        val columnIndex = cursor.getColumnIndexOrThrow(column)
+        while (cursor.moveToNext()) add(cursor.getString(columnIndex))
+      }
     }
 }

@@ -22,6 +22,21 @@ object EnglishDates {
 
   fun dateLabel(timestamp: Long): String = format(timestamp, "yyyy-MM-dd", Locale.US)
 
+  fun startOfDayMillis(nowMillis: Long = System.currentTimeMillis()): Long =
+    Calendar.getInstance().apply {
+      timeInMillis = nowMillis
+      set(Calendar.HOUR_OF_DAY, 0)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+  fun startOfNextDayMillis(nowMillis: Long = System.currentTimeMillis()): Long =
+    Calendar.getInstance().apply {
+      timeInMillis = startOfDayMillis(nowMillis)
+      add(Calendar.DAY_OF_YEAR, 1)
+    }.timeInMillis
+
   private fun format(timestamp: Long, pattern: String, locale: Locale): String =
     SimpleDateFormat(pattern, locale).format(Date(timestamp))
 }
