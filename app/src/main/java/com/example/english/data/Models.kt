@@ -1,7 +1,5 @@
 package com.codex.english.data
 
-import java.time.LocalDate
-
 enum class StudyStatus {
   NEW,
   LEARNING,
@@ -20,6 +18,44 @@ enum class StudyOrderMode {
   RANDOM,
 }
 
+enum class AppLanguage(val languageTag: String) {
+  SIMPLIFIED_CHINESE("zh-CN"),
+  ENGLISH("en"),
+}
+
+enum class TranslationLanguage(val languageTag: String) {
+  ENGLISH("en-US"),
+  SIMPLIFIED_CHINESE("zh-CN"),
+  ;
+
+  fun opposite(): TranslationLanguage =
+    when (this) {
+      ENGLISH -> SIMPLIFIED_CHINESE
+      SIMPLIFIED_CHINESE -> ENGLISH
+    }
+}
+
+data class AppSettings(
+  val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
+  val dailyNewGoal: Int = 90,
+  val studyOrderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
+  val translationSource: TranslationLanguage = TranslationLanguage.ENGLISH,
+  val translationTarget: TranslationLanguage = TranslationLanguage.SIMPLIFIED_CHINESE,
+) {
+  fun normalized(): AppSettings {
+    val source = translationSource
+    return copy(
+      dailyNewGoal = dailyNewGoal.coerceIn(MIN_DAILY_NEW_GOAL, MAX_DAILY_NEW_GOAL),
+      translationTarget = if (translationTarget == source) source.opposite() else translationTarget,
+    )
+  }
+
+  companion object {
+    const val MIN_DAILY_NEW_GOAL = 10
+    const val MAX_DAILY_NEW_GOAL = 200
+  }
+}
+
 data class WordEntry(
   val word: String,
   val translation: String,
@@ -35,7 +71,7 @@ data class StudyRecord(
   val word: String,
   val status: StudyStatus = StudyStatus.NEW,
   val stage: Int = 0,
-  val reviewDate: String = LocalDate.now().toString(),
+  val reviewDate: String = EnglishDates.todayIso(),
   val addedAt: Long = System.currentTimeMillis(),
   val updatedAt: Long = System.currentTimeMillis(),
 )

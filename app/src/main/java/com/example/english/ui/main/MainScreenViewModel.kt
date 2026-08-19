@@ -3,15 +3,17 @@ package com.codex.english.ui.main
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.codex.english.data.AppLanguage
+import com.codex.english.data.AppSettings
 import com.codex.english.data.EnglishRepository
+import com.codex.english.data.EnglishDates
+import com.codex.english.data.EnglishSettingsStore
 import com.codex.english.data.ImportReport
 import com.codex.english.data.StudyGrade
 import com.codex.english.data.StudyOrderMode
 import com.codex.english.data.StudyStats
+import com.codex.english.data.TranslationLanguage
 import com.codex.english.data.WordWithStudy
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,8 +33,11 @@ data class MainUiState(
   val notebookFilter: String = "",
   val notebookNewestFirst: Boolean = true,
   val studyPanel: StudyPanel = StudyPanel.Session,
+  val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
   val dailyNewGoal: Int = 90,
   val studyOrderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
+  val translationSource: TranslationLanguage = TranslationLanguage.ENGLISH,
+  val translationTarget: TranslationLanguage = TranslationLanguage.SIMPLIFIED_CHINESE,
   val capturedPhotoCount: Int = 0,
   val lastImportMessage: String = "尚未导入外部词库",
   val searchResults: List<WordWithStudy> = emptyList(),
@@ -44,7 +49,7 @@ data class MainUiState(
   val initialized: Boolean = false,
 ) {
   val quoteDate: String =
-    LocalDate.now().format(DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH))
+    EnglishDates.dayMonthLabel()
 }
 
 enum class AppTab(val label: String) {
@@ -76,7 +81,11 @@ enum class StudyPanel(val label: String) {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class MainScreenViewModel(private val repository: EnglishRepository, private val bundledDictionary: String? = null) : ViewModel() {
+class MainScreenViewModel(
+  private val repository: EnglishRepository,
+  private val settingsStore: EnglishSettingsStore,
+  private val bundledDictionary: String? = null,
+) : ViewModel() {
   private val selectedTab = MutableStateFlow(AppTab.Dictionary)
   private val homeFeature = MutableStateFlow(HomeFeature.Sentence)
   private val translationMode = MutableStateFlow(TranslationMode.Translate)
@@ -86,10 +95,8 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   private val notebookFilter = MutableStateFlow("")
   private val notebookNewestFirst = MutableStateFlow(true)
   private val studyPanel = MutableStateFlow(StudyPanel.Session)
-  private val dailyNewGoal = MutableStateFlow(90)
-  private val studyOrderMode = MutableStateFlow(StudyOrderMode.SEQUENTIAL)
   private val capturedPhotoCount = MutableStateFlow(0)
-  private val lastImportMessage = MutableStateFlow("尚未导入外部词库")
+  private val lastImportMessage = MutableStateFlow(message("尚未导入外部词库", "No external dictionary imported"))
   private val snackbar = MutableStateFlow<String?>(null)
   private val initialized = MutableStateFlow(false)
   private val refreshQueueSignal = MutableStateFlow(0)
@@ -106,9 +113,9 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
     }
 
   private val studyQueue =
-    combine(refreshQueueSignal, dailyNewGoal, studyOrderMode) { _, goal, orderMode -> goal to orderMode }
-      .flatMapLatest { (goal, orderMode) ->
-        kotlinx.coroutines.flow.flow { emit(repository.nextStudyQueue(goal, orderMode)) }
+    combine(refreshQueueSignal, settingsStore.settings) { _, settings -> settings }
+      .flatMapLatest { settings ->
+        kotlinx.coroutines.flow.flow { emit(repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode)) }
     }
 
   val uiState: StateFlow<MainUiState> =
@@ -122,8 +129,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
       notebookFilter,
       notebookNewestFirst,
       studyPanel,
-      dailyNewGoal,
-      studyOrderMode,
+      settingsStore.settings,
       capturedPhotoCount,
       lastImportMessage,
       searchResults,
@@ -135,6 +141,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
       initialized,
     ) { values ->
       @Suppress("UNCHECKED_CAST")
+      val settings = values[9] as AppSettings
       MainUiState(
         selectedTab = values[0] as AppTab,
         homeFeature = values[1] as HomeFeature,
@@ -145,17 +152,20 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
         notebookFilter = values[6] as String,
         notebookNewestFirst = values[7] as Boolean,
         studyPanel = values[8] as StudyPanel,
-        dailyNewGoal = values[9] as Int,
-        studyOrderMode = values[10] as StudyOrderMode,
-        capturedPhotoCount = values[11] as Int,
-        lastImportMessage = values[12] as String,
-        searchResults = values[13] as List<WordWithStudy>,
-        history = values[14] as List<String>,
-        notebook = values[15] as List<WordWithStudy>,
-        studyQueue = values[16] as List<WordWithStudy>,
-        stats = (values[17] as StudyStats).copy(todayNew = values[9] as Int),
-        snackbar = values[18] as String?,
-        initialized = values[19] as Boolean,
+        appLanguage = settings.appLanguage,
+        dailyNewGoal = settings.dailyNewGoal,
+        studyOrderMode = settings.studyOrderMode,
+        translationSource = settings.translationSource,
+        translationTarget = settings.translationTarget,
+        capturedPhotoCount = values[10] as Int,
+        lastImportMessage = values[11] as String,
+        searchResults = values[12] as List<WordWithStudy>,
+        history = values[13] as List<String>,
+        notebook = values[14] as List<WordWithStudy>,
+        studyQueue = values[15] as List<WordWithStudy>,
+        stats = (values[16] as StudyStats).copy(todayNew = settings.dailyNewGoal),
+        snackbar = values[17] as String?,
+        initialized = values[18] as Boolean,
       )
     }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MainUiState())
@@ -187,30 +197,56 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
 
   fun toggleNotebookSort() {
     notebookNewestFirst.value = !notebookNewestFirst.value
-    snackbar.value = if (notebookNewestFirst.value) "生词本已按最近添加排序" else "生词本已按字母排序"
+    snackbar.value =
+      if (notebookNewestFirst.value) {
+        message("生词本已按最近添加排序", "Notebook sorted by newest")
+      } else {
+        message("生词本已按字母排序", "Notebook sorted alphabetically")
+      }
   }
 
   fun changeDailyGoal(delta: Int) {
-    val next = (dailyNewGoal.value + delta).coerceIn(10, 200)
-    if (next == dailyNewGoal.value) {
-      snackbar.value = "每日新词范围为 10 到 200"
+    val current = settingsStore.current.dailyNewGoal
+    val next = (current + delta).coerceIn(AppSettings.MIN_DAILY_NEW_GOAL, AppSettings.MAX_DAILY_NEW_GOAL)
+    if (next == current) {
+      snackbar.value = message("每日新词范围为 10 到 200", "Daily new words must be between 10 and 200")
       return
     }
-    dailyNewGoal.value = next
+    settingsStore.setDailyNewGoal(next)
     refreshStudyQueue()
-    snackbar.value = "每日新词已调整为 $next 个"
+    snackbar.value = message("每日新词已调整为 $next 个", "Daily new words set to $next")
   }
 
   fun resetDailyGoal() {
-    dailyNewGoal.value = 90
+    settingsStore.setDailyNewGoal(90)
     refreshStudyQueue()
-    snackbar.value = "每日新词已恢复为 90 个"
+    snackbar.value = message("每日新词已恢复为 90 个", "Daily new words reset to 90")
   }
 
   fun selectStudyOrderMode(mode: StudyOrderMode) {
-    studyOrderMode.value = mode
+    settingsStore.setStudyOrderMode(mode)
     refreshStudyQueue()
-    snackbar.value = "学习顺序已切换为${mode.labelText()}"
+    snackbar.value = message("学习顺序已切换为${mode.labelText()}", "Study order changed to ${mode.englishLabel()}")
+  }
+
+  fun selectAppLanguage(language: AppLanguage) {
+    settingsStore.setAppLanguage(language)
+    snackbar.value = message("界面语言已切换为简体中文", "Interface language changed to English", language)
+  }
+
+  fun selectTranslationSource(language: TranslationLanguage) {
+    settingsStore.setTranslationSource(language)
+    translationOutput.value = ""
+  }
+
+  fun selectTranslationTarget(language: TranslationLanguage) {
+    settingsStore.setTranslationTarget(language)
+    translationOutput.value = ""
+  }
+
+  fun swapTranslationLanguages() {
+    settingsStore.swapTranslationLanguages()
+    translationOutput.value = ""
   }
 
   fun updateDictionaryQuery(value: String) {
@@ -220,13 +256,13 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun submitDictionaryQuery() {
     val cleaned = dictionaryQuery.value.trim()
     if (cleaned.isBlank()) {
-      snackbar.value = "请输入要查询的单词或中文"
+      snackbar.value = message("请输入要查询的单词或中文", "Enter an English word or Chinese meaning")
       return
     }
     viewModelScope.launch {
       repository.addHistory(cleaned)
       val matches = repository.searchOnce(cleaned, 1)
-      if (matches.isEmpty()) snackbar.value = "离线词库暂未找到：$cleaned"
+      if (matches.isEmpty()) snackbar.value = message("离线词库暂未找到：$cleaned", "No offline entry found: $cleaned")
     }
   }
 
@@ -237,13 +273,18 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun runTranslationAction() {
     val text = translationText.value.trim()
     if (text.isBlank()) {
-      snackbar.value = "请输入要处理的内容"
+      snackbar.value = message("请输入要处理的内容", "Enter some text first")
       return
     }
     viewModelScope.launch {
       translationOutput.value =
         when (translationMode.value) {
-          TranslationMode.Translate -> repository.translateOffline(text)
+          TranslationMode.Translate ->
+            repository.translateOffline(
+              text,
+              settingsStore.current.translationSource,
+              settingsStore.current.translationTarget,
+            )
           TranslationMode.Proofread -> proofread(text)
           TranslationMode.Simultaneous -> simultaneous(text)
           TranslationMode.Dialogue -> dialogue(text)
@@ -259,7 +300,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun acceptSpeechResult(text: String) {
     val cleaned = text.trim()
     if (cleaned.isBlank()) {
-      snackbar.value = "没有识别到语音内容"
+      snackbar.value = message("没有识别到语音内容", "No speech was recognized")
       return
     }
     when (selectedTab.value) {
@@ -269,7 +310,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
       }
       AppTab.Translate -> {
         translationText.value = cleaned
-        snackbar.value = "已识别：$cleaned"
+        snackbar.value = message("已识别：$cleaned", "Recognized: $cleaned")
         if (translationMode.value == TranslationMode.Simultaneous) runTranslationAction()
       }
       AppTab.Notebook, AppTab.Study, AppTab.Mine -> {
@@ -291,7 +332,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
     viewModelScope.launch {
       repository.addHistory(word)
       val matches = repository.searchOnce(word, 1)
-      if (matches.isEmpty()) snackbar.value = "离线词库暂未找到：$word"
+      if (matches.isEmpty()) snackbar.value = message("离线词库暂未找到：$word", "No offline entry found: $word")
     }
   }
 
@@ -302,7 +343,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun addToNotebook(word: String) {
     viewModelScope.launch {
       repository.addToNotebook(word)
-      snackbar.value = "已加入生词本：$word"
+      snackbar.value = message("已加入生词本：$word", "Added to notebook: $word")
       refreshStudyQueue()
     }
   }
@@ -310,7 +351,7 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun ignoreWord(word: String) {
     viewModelScope.launch {
       repository.ignoreWord(word)
-      snackbar.value = "已忽略：$word"
+      snackbar.value = message("已忽略：$word", "Ignored: $word")
       refreshStudyQueue()
     }
   }
@@ -319,9 +360,9 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
     viewModelScope.launch {
       repository.grade(word, grade)
       snackbar.value = when (grade) {
-        StudyGrade.FORGOT -> "已安排今天复习"
-        StudyGrade.FAMILIAR -> "已安排间隔复习"
-        StudyGrade.KNOWN -> "已标记掌握"
+        StudyGrade.FORGOT -> message("已安排今天复习", "Scheduled for review today")
+        StudyGrade.FAMILIAR -> message("已安排间隔复习", "Scheduled for spaced review")
+        StudyGrade.KNOWN -> message("已标记掌握", "Marked as mastered")
       }
       refreshStudyQueue()
     }
@@ -331,16 +372,23 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
     studyPanel.value = StudyPanel.Session
     selectedTab.value = AppTab.Study
     viewModelScope.launch {
-      val queue = repository.nextStudyQueue(dailyNewGoal.value, studyOrderMode.value)
+      val settings = settingsStore.current
+      val queue = repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode)
       refreshStudyQueue()
-      snackbar.value = queue.firstOrNull()?.word?.let { "开始学习：$it" } ?: "暂无学习队列，请先导入词库"
+      snackbar.value =
+        queue.firstOrNull()?.word?.let { message("开始学习：$it", "Starting with: $it") }
+          ?: message("暂无学习队列，请先导入词库", "No study queue is available. Import a dictionary first.")
     }
   }
 
   fun importWords(fileName: String?, content: String) {
     viewModelScope.launch {
       val report: ImportReport = repository.importWords(fileName, content)
-      lastImportMessage.value = "${report.message}，跳过 ${report.skipped} 条"
+      lastImportMessage.value =
+        message(
+          "${report.message}，跳过 ${report.skipped} 条",
+          if (report.imported > 0) "Imported ${report.imported} words; skipped ${report.skipped}" else "No words were imported; skipped ${report.skipped}",
+        )
       snackbar.value = lastImportMessage.value
       refreshStudyQueue()
     }
@@ -349,10 +397,10 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun importSampleWords() {
     viewModelScope.launch {
       val report = repository.importWords("sample.csv", sampleCsv)
-      lastImportMessage.value = "${report.message}，跳过 ${report.skipped} 条"
+      lastImportMessage.value = message("${report.message}，跳过 ${report.skipped} 条", "Imported ${report.imported} sample words; skipped ${report.skipped}")
       dictionaryQuery.value = "innovation"
       selectedTab.value = AppTab.Dictionary
-      snackbar.value = "已导入示例词库，可直接查询 innovation"
+      snackbar.value = message("已导入示例词库，可直接查询 innovation", "Sample dictionary imported. Try searching for innovation.")
       refreshStudyQueue()
     }
   }
@@ -360,9 +408,13 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   fun noteCameraCaptured(success: Boolean) {
     if (success) {
       capturedPhotoCount.value += 1
-      snackbar.value = "已获取拍照预览 ${capturedPhotoCount.value} 次；当前离线版可继续语音查词或导入词库"
+      snackbar.value =
+        message(
+          "已获取拍照预览 ${capturedPhotoCount.value} 次；OCR 将在后续迭代接入",
+          "Captured ${capturedPhotoCount.value} camera previews. OCR will be added in a later iteration.",
+        )
     } else {
-      snackbar.value = "没有获取到照片"
+      snackbar.value = message("没有获取到照片", "No photo was captured")
     }
   }
 
@@ -380,10 +432,17 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
 
   private fun proofread(text: String): String {
     val suggestions = mutableListOf<String>()
-    if (text.isNotBlank() && text.first().isLowerCase()) suggestions += "句首建议大写：${text.replaceFirstChar { it.uppercase() }}"
-    if (!text.trim().last().let { it == '.' || it == '?' || it == '!' }) suggestions += "句末建议补充标点。"
-    if (Regex("\\s{2,}").containsMatchIn(text)) suggestions += "检测到多余空格，建议压缩为单个空格。"
-    if (suggestions.isEmpty()) suggestions += "未发现明显格式问题。离线批改会检查大小写、标点和空格；语法深度批改可后续接入 AI。"
+    if (text.isNotBlank() && text.first().isLowerCase()) {
+      suggestions += message("句首建议大写：${text.replaceFirstChar { it.uppercase() }}", "Capitalize the first letter: ${text.replaceFirstChar { it.uppercase() }}")
+    }
+    if (!text.trim().last().let { it == '.' || it == '?' || it == '!' }) suggestions += message("句末建议补充标点。", "Add punctuation at the end of the sentence.")
+    if (Regex("\\s{2,}").containsMatchIn(text)) suggestions += message("检测到多余空格，建议压缩为单个空格。", "Replace repeated spaces with a single space.")
+    if (suggestions.isEmpty()) {
+      suggestions += message(
+        "未发现明显格式问题。离线批改会检查大小写、标点和空格；语法深度批改将在在线服务配置后启用。",
+        "No obvious formatting issues were found. Offline proofreading checks capitalization, punctuation, and spacing; deeper grammar checks require an online service.",
+      )
+    }
     return suggestions.joinToString("\n")
   }
 
@@ -391,14 +450,14 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
     buildString {
       appendLine("You: $text")
       appendLine("English Coach: ${simpleReply(text)}")
-      append("建议：把这句话朗读一遍，再点击发音对照。")
+      append(message("建议：把这句话朗读一遍，再点击发音对照。", "Tip: read the sentence aloud, then compare it with text-to-speech."))
     }
 
   private suspend fun simultaneous(text: String): String =
     buildString {
-      appendLine("同传记录：$text")
+      appendLine(message("同传记录：$text", "Interpretation transcript: $text"))
       appendLine()
-      append(repository.translateOffline(text))
+      append(repository.translateOffline(text, settingsStore.current.translationSource, settingsStore.current.translationTarget))
     }
 
   private fun simpleReply(text: String): String {
@@ -417,6 +476,15 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
       StudyOrderMode.RANDOM -> "乱序"
     }
 
+  private fun StudyOrderMode.englishLabel(): String =
+    when (this) {
+      StudyOrderMode.SEQUENTIAL -> "sequential"
+      StudyOrderMode.RANDOM -> "random"
+    }
+
+  private fun message(chinese: String, english: String, language: AppLanguage = settingsStore.current.appLanguage): String =
+    if (language == AppLanguage.ENGLISH) english else chinese
+
   private companion object {
     private val sampleCsv =
       """
@@ -431,9 +499,13 @@ class MainScreenViewModel(private val repository: EnglishRepository, private val
   }
 }
 
-class MainScreenViewModelFactory(private val repository: EnglishRepository, private val bundledDictionary: String? = null) : ViewModelProvider.Factory {
+class MainScreenViewModelFactory(
+  private val repository: EnglishRepository,
+  private val settingsStore: EnglishSettingsStore,
+  private val bundledDictionary: String? = null,
+) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
-    return MainScreenViewModel(repository, bundledDictionary) as T
+    return MainScreenViewModel(repository, settingsStore, bundledDictionary) as T
   }
 }

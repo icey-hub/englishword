@@ -5,11 +5,11 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-class EnglishStore private constructor(context: Context) : SQLiteOpenHelper(context, "english.db", null, 1) {
+class EnglishStore internal constructor(context: Context, databaseName: String = "english.db") :
+  SQLiteOpenHelper(context, databaseName, null, DATABASE_VERSION) {
   private val versionSignal = MutableStateFlow(0)
   val changes: StateFlow<Int> = versionSignal
 
@@ -48,13 +48,17 @@ class EnglishStore private constructor(context: Context) : SQLiteOpenHelper(cont
         )
       """.trimIndent(),
     )
+    createIndexes(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-    db.execSQL("DROP TABLE IF EXISTS search_history")
-    db.execSQL("DROP TABLE IF EXISTS study_records")
-    db.execSQL("DROP TABLE IF EXISTS words")
-    onCreate(db)
+    if (oldVersion < 2) createIndexes(db)
+  }
+
+  private fun createIndexes(db: SQLiteDatabase) {
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_words_tag ON words(tag)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_study_status_review ON study_records(status, reviewDate)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_history_timestamp ON search_history(timestamp DESC)")
   }
 
   fun seedIfEmpty(words: List<WordEntry>) {
@@ -271,6 +275,7 @@ class EnglishStore private constructor(context: Context) : SQLiteOpenHelper(cont
   }
 
   companion object {
+    private const val DATABASE_VERSION = 2
     private const val SELECT_WORD_JOIN =
       """
         SELECT words.word, words.translation, words.phonetic, words.definition, words.pos, words.tag, words.example, words.source,

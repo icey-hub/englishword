@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardVoice
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -85,10 +86,12 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -110,11 +113,16 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.codex.english.data.AppLanguage
 import com.codex.english.data.EnglishRepository
+import com.codex.english.data.EnglishDates
+import com.codex.english.data.EnglishQuotes
+import com.codex.english.data.EnglishSettingsStore
 import com.codex.english.data.EnglishStore
 import com.codex.english.data.StudyGrade
 import com.codex.english.data.StudyOrderMode
 import com.codex.english.data.StudyStatus
+import com.codex.english.data.TranslationLanguage
 import com.codex.english.data.WordWithStudy
 import com.codex.english.theme.EnglishTheme
 import java.util.Locale
@@ -126,6 +134,7 @@ private val SurfaceB = Color(0xFF222222)
 private val Line = Color(0xFF2A2A2A)
 private val TextPrimary = Color(0xFFEDEDED)
 private val TextSecondary = Color(0xFF8D8D94)
+private val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.SIMPLIFIED_CHINESE }
 
 @Composable
 fun MainScreen(modifier: Modifier = Modifier) {
@@ -135,6 +144,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
       factory =
         MainScreenViewModelFactory(
           EnglishRepository(EnglishStore.get(context)),
+          EnglishSettingsStore.get(context),
           remember(context) {
             runCatching {
               context.assets.open("ecdict_core.csv").bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -144,6 +154,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
     )
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val speechTools = rememberSpeechTools(
+    appLanguage = state.appLanguage,
     onResult = { text ->
       viewModel.acceptSpeechResult(text)
     },
@@ -157,12 +168,19 @@ fun MainScreen(modifier: Modifier = Modifier) {
       onDictionarySubmit = viewModel::submitDictionaryQuery,
       onHomeFeature = viewModel::selectHomeFeature,
       onTranslationMode = viewModel::selectTranslationMode,
+      onTranslationSource = viewModel::selectTranslationSource,
+      onTranslationTarget = viewModel::selectTranslationTarget,
+      onSwapTranslationLanguages = viewModel::swapTranslationLanguages,
       onRunTranslation = viewModel::runTranslationAction,
       onTranslationText = viewModel::updateTranslationText,
       onNotebookFilter = viewModel::updateNotebookFilter,
       onToggleNotebookSort = viewModel::toggleNotebookSort,
       onStudyPanel = viewModel::selectStudyPanel,
       onStudyOrderMode = viewModel::selectStudyOrderMode,
+      onAppLanguage = { language ->
+        viewModel.selectAppLanguage(language)
+        (context as? Activity)?.recreate()
+      },
       onStartStudy = viewModel::startStudy,
       onChangeDailyGoal = viewModel::changeDailyGoal,
       onResetDailyGoal = viewModel::resetDailyGoal,
@@ -178,7 +196,15 @@ fun MainScreen(modifier: Modifier = Modifier) {
       onDismissSnackbar = viewModel::dismissSnackbar,
       onSpeak = speechTools.speak,
       onListen = speechTools.listen,
-      onCamera = { speechTools.message("OCR 会在后续版本接入；当前先保留拍照入口") },
+      onCamera = {
+        speechTools.message(
+          localized(
+            state.appLanguage,
+            "OCR 会在后续版本接入；当前先保留拍照入口",
+            "OCR is planned for a later iteration; the camera entry is available for now.",
+          ),
+        )
+      },
       onMessage = speechTools.message,
     ),
     modifier = modifier,
@@ -191,12 +217,16 @@ data class MainActions(
   val onDictionarySubmit: () -> Unit,
   val onHomeFeature: (HomeFeature) -> Unit,
   val onTranslationMode: (TranslationMode) -> Unit,
+  val onTranslationSource: (TranslationLanguage) -> Unit,
+  val onTranslationTarget: (TranslationLanguage) -> Unit,
+  val onSwapTranslationLanguages: () -> Unit,
   val onRunTranslation: () -> Unit,
   val onTranslationText: (String) -> Unit,
   val onNotebookFilter: (String) -> Unit,
   val onToggleNotebookSort: () -> Unit,
   val onStudyPanel: (StudyPanel) -> Unit,
   val onStudyOrderMode: (StudyOrderMode) -> Unit,
+  val onAppLanguage: (AppLanguage) -> Unit,
   val onStartStudy: () -> Unit,
   val onChangeDailyGoal: (Int) -> Unit,
   val onResetDailyGoal: () -> Unit,
@@ -210,8 +240,8 @@ data class MainActions(
   val onImportSample: () -> Unit,
   val onCameraCaptured: (Boolean) -> Unit,
   val onDismissSnackbar: () -> Unit,
-  val onSpeak: (String, Float) -> Unit,
-  val onListen: () -> Unit,
+  val onSpeak: (String, Float, String) -> Unit,
+  val onListen: (String) -> Unit,
   val onCamera: () -> Unit,
   val onMessage: (String) -> Unit,
 )
@@ -227,7 +257,15 @@ fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifi
           context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
         }
           .onSuccess { content -> actions.onImport(uri.lastPathSegment, content) }
-          .onFailure { actions.onMessage("导入失败：${it.message ?: "无法读取文件"}") }
+          .onFailure {
+            actions.onMessage(
+              localized(
+                state.appLanguage,
+                "导入失败：${it.message ?: "无法读取文件"}",
+                "Import failed: ${it.message ?: "unable to read the file"}",
+              ),
+            )
+          }
       }
     }
   val cameraLauncher =
@@ -237,9 +275,10 @@ fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifi
   val cameraPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
-        runCatching { cameraLauncher.launch(null) }.onFailure { actions.onMessage("当前设备没有可用相机") }
+        runCatching { cameraLauncher.launch(null) }
+          .onFailure { actions.onMessage(localized(state.appLanguage, "当前设备没有可用相机", "No camera is available on this device")) }
       } else {
-        actions.onMessage("需要相机权限才能拍照查词")
+        actions.onMessage(localized(state.appLanguage, "需要相机权限才能拍照查词", "Camera permission is required for photo lookup"))
       }
     }
   val pageActions =
@@ -247,7 +286,8 @@ fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifi
       onCamera = {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-          runCatching { cameraLauncher.launch(null) }.onFailure { actions.onMessage("当前设备没有可用相机") }
+          runCatching { cameraLauncher.launch(null) }
+            .onFailure { actions.onMessage(localized(state.appLanguage, "当前设备没有可用相机", "No camera is available on this device")) }
         } else {
           cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -261,37 +301,39 @@ fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifi
     }
   }
 
-  Scaffold(
-    modifier = modifier.fillMaxSize().background(Background),
-    contentWindowInsets = WindowInsets(0.dp),
-    containerColor = Background,
-    snackbarHost = {
-      androidx.compose.material3.SnackbarHost(snackbarHostState) { data ->
-        Snackbar(containerColor = SurfaceB, contentColor = TextPrimary, snackbarData = data)
-      }
-    },
-    bottomBar = { BottomNav(state.selectedTab, actions.onSelectTab) },
-  ) { padding ->
-    Box(Modifier.fillMaxSize().padding(padding).background(Background).statusBarsPadding().imePadding()) {
-      if (!state.initialized) {
-        CircularProgressIndicator(Modifier.align(Alignment.Center), color = Blue)
-      } else {
-        when (state.selectedTab) {
-          AppTab.Dictionary ->
-            DictionaryPage(
-              state = state,
-              actions = pageActions,
-              onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
-            )
-          AppTab.Translate -> TranslatePage(state, pageActions, onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) })
-          AppTab.Notebook ->
-            NotebookPage(
-              state = state,
-              actions = pageActions,
-              onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
-            )
-          AppTab.Study -> StudyPage(state, pageActions)
-          AppTab.Mine -> MinePage(state, pageActions, onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) })
+  CompositionLocalProvider(LocalAppLanguage provides state.appLanguage) {
+    Scaffold(
+      modifier = modifier.fillMaxSize().background(Background),
+      contentWindowInsets = WindowInsets(0.dp),
+      containerColor = Background,
+      snackbarHost = {
+        androidx.compose.material3.SnackbarHost(snackbarHostState) { data ->
+          Snackbar(containerColor = SurfaceB, contentColor = TextPrimary, snackbarData = data)
+        }
+      },
+      bottomBar = { BottomNav(state.selectedTab, actions.onSelectTab) },
+    ) { padding ->
+      Box(Modifier.fillMaxSize().padding(padding).background(Background).statusBarsPadding().imePadding()) {
+        if (!state.initialized) {
+          CircularProgressIndicator(Modifier.align(Alignment.Center), color = Blue)
+        } else {
+          when (state.selectedTab) {
+            AppTab.Dictionary ->
+              DictionaryPage(
+                state = state,
+                actions = pageActions,
+                onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
+              )
+            AppTab.Translate -> TranslatePage(state, pageActions, onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) })
+            AppTab.Notebook ->
+              NotebookPage(
+                state = state,
+                actions = pageActions,
+                onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
+              )
+            AppTab.Study -> StudyPage(state, pageActions)
+            AppTab.Mine -> MinePage(state, pageActions, onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) })
+          }
         }
       }
     }
@@ -308,11 +350,11 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
   ) {
     item {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(Icons.Rounded.Sort, contentDescription = "菜单", tint = Blue, modifier = Modifier.size(34.dp))
+        Icon(Icons.Rounded.Sort, contentDescription = uiText("词典", "Dictionary"), tint = Blue, modifier = Modifier.size(34.dp))
         SearchField(
           value = state.dictionaryQuery,
           onValueChange = actions.onDictionaryQuery,
-          placeholder = "请输入需要查找的内容",
+          placeholder = uiText("请输入需要查找的内容", "Enter an English word or Chinese meaning"),
           modifier = Modifier.weight(1f),
           onSearch = actions.onDictionarySubmit,
           trailing = {
@@ -323,16 +365,16 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
                   focusManager.clearFocus()
                 },
               ) {
-                Icon(Icons.Rounded.Search, contentDescription = "查询", tint = Blue)
+                Icon(Icons.Rounded.Search, contentDescription = uiText("查询", "Search"), tint = Blue)
               }
-              IconButton(onClick = actions.onListen) {
-                Icon(Icons.Rounded.KeyboardVoice, contentDescription = "语音输入", tint = Blue)
+              IconButton(onClick = { actions.onListen(TranslationLanguage.ENGLISH.languageTag) }) {
+                Icon(Icons.Rounded.KeyboardVoice, contentDescription = uiText("语音输入", "Voice input"), tint = Blue)
               }
             }
           },
         )
         IconButton(onClick = actions.onCamera) {
-          Icon(Icons.Rounded.CameraAlt, contentDescription = "拍照查词", tint = Blue, modifier = Modifier.size(30.dp))
+          Icon(Icons.Rounded.CameraAlt, contentDescription = uiText("拍照查词", "Photo lookup"), tint = Blue, modifier = Modifier.size(30.dp))
         }
       }
     }
@@ -340,7 +382,7 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
       item {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
           HomeFeature.entries.forEach { feature ->
-            TabLabel(feature.label, state.homeFeature == feature) { actions.onHomeFeature(feature) }
+            TabLabel(homeFeatureLabel(feature), state.homeFeature == feature) { actions.onHomeFeature(feature) }
           }
         }
       }
@@ -350,15 +392,20 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
       }
     } else {
       item {
-        Text("查询结果", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Text(uiText("查询结果", "Search results"), color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
       }
       if (state.searchResults.isEmpty()) {
         item {
           DarkPanel {
-            EmptyHint("离线词库暂未找到「${state.dictionaryQuery.trim()}」。")
+            EmptyHint(
+              uiText(
+                "离线词库暂未找到「${state.dictionaryQuery.trim()}」。",
+                "No offline dictionary entry was found for “${state.dictionaryQuery.trim()}”.",
+              ),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              PillButton("导入词库", dark = false, onClick = onImportClick)
-              PillButton("导入示例", dark = true, onClick = actions.onImportSample)
+              PillButton(uiText("导入词库", "Import dictionary"), dark = false, onClick = onImportClick)
+              PillButton(uiText("导入示例", "Import sample"), dark = true, onClick = actions.onImportSample)
             }
           }
         }
@@ -369,8 +416,8 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
       }
       item {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          PillButton("提交查询", dark = true, onClick = actions.onDictionarySubmit)
-          PillButton("开始学习", dark = false, onClick = actions.onStartStudy)
+          PillButton(uiText("提交查询", "Search"), dark = true, onClick = actions.onDictionarySubmit)
+          PillButton(uiText("开始学习", "Start studying"), dark = false, onClick = actions.onStartStudy)
         }
       }
     }
@@ -378,14 +425,14 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
       Divider(color = Line)
       Spacer(Modifier.height(12.dp))
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("搜索历史", color = TextSecondary, fontSize = 18.sp, modifier = Modifier.weight(1f))
+        Text(uiText("搜索历史", "Search history"), color = TextSecondary, fontSize = 18.sp, modifier = Modifier.weight(1f))
         IconButton(onClick = actions.onClearHistory) {
-          Icon(Icons.Rounded.DeleteOutline, contentDescription = "清空历史", tint = TextSecondary)
+          Icon(Icons.Rounded.DeleteOutline, contentDescription = uiText("清空历史", "Clear history"), tint = TextSecondary)
         }
       }
     }
     if (state.history.isEmpty()) {
-      item { EmptyHint("查过的单词会显示在这里") }
+      item { EmptyHint(uiText("查过的单词会显示在这里", "Your recent searches will appear here")) }
     } else {
       items(state.history, key = { it }) { item ->
         Row(
@@ -403,8 +450,8 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
     }
     item {
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PillButton("导入示例词库", dark = true, onClick = actions.onImportSample)
-        PillButton("开始学习", dark = false, onClick = actions.onStartStudy)
+        PillButton(uiText("导入示例词库", "Import sample dictionary"), dark = true, onClick = actions.onImportSample)
+        PillButton(uiText("开始学习", "Start studying"), dark = false, onClick = actions.onStartStudy)
       }
     }
     item {
@@ -420,41 +467,42 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
 
 @Composable
 private fun HomeFeatureCard(state: MainUiState, actions: MainActions) {
-  val sentence = "Eventually, all things merge into one, and a river runs through it."
+  val quote = EnglishQuotes.today()
+  val sentence = quote.english
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     Text(state.quoteDate, color = Blue, fontSize = 22.sp, fontWeight = FontWeight.Medium)
     when (state.homeFeature) {
       HomeFeature.Sentence -> {
         Text(sentence, color = TextPrimary, fontSize = 23.sp, lineHeight = 33.sp)
-        Text("最终，所有的事物都将融为一体，而一条河流贯穿而过。", color = TextSecondary, fontSize = 18.sp, lineHeight = 27.sp)
+        Text(if (state.appLanguage == AppLanguage.ENGLISH) quote.english else quote.chinese, color = TextSecondary, fontSize = 18.sp, lineHeight = 27.sp)
       }
       HomeFeature.Listening -> {
         DarkPanel {
-          Text("听力练习", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+          Text(uiText("听力练习", "Listening practice"), color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
           Spacer(Modifier.height(8.dp))
           Text(sentence, color = TextSecondary, fontSize = 17.sp, lineHeight = 25.sp)
           Spacer(Modifier.height(12.dp))
-          Text("先听常速，再听慢速，最后点击跟读录入你的发音。", color = TextSecondary, fontSize = 15.sp)
+          Text(uiText("先听常速，再听慢速，最后点击跟读录入你的发音。", "Listen at normal speed, then slowly, and finish by recording your reading."), color = TextSecondary, fontSize = 15.sp)
         }
       }
       HomeFeature.Dubbing -> {
         DarkPanel {
-          Text("配音练习", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+          Text(uiText("跟读练习", "Speaking practice"), color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
           Spacer(Modifier.height(8.dp))
           Text("Eventually, all things merge into one...", color = TextSecondary, fontSize = 17.sp)
           Spacer(Modifier.height(12.dp))
-          Button(onClick = actions.onListen, colors = ButtonDefaults.buttonColors(containerColor = Blue), shape = RoundedCornerShape(28.dp)) {
-            Text("开始配音")
+          Button(onClick = { actions.onListen(TranslationLanguage.ENGLISH.languageTag) }, colors = ButtonDefaults.buttonColors(containerColor = Blue), shape = RoundedCornerShape(28.dp)) {
+            Text(uiText("开始跟读", "Start speaking"))
           }
         }
       }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-      AudioAction("常速", Icons.AutoMirrored.Rounded.VolumeUp) { actions.onSpeak(sentence, 1.0f) }
+      AudioAction(uiText("常速", "Normal"), Icons.AutoMirrored.Rounded.VolumeUp) { actions.onSpeak(sentence, 1.0f, TranslationLanguage.ENGLISH.languageTag) }
       VerticalDividerMini()
-      AudioAction("慢速", Icons.AutoMirrored.Rounded.VolumeUp) { actions.onSpeak(sentence, 0.62f) }
+      AudioAction(uiText("慢速", "Slow"), Icons.AutoMirrored.Rounded.VolumeUp) { actions.onSpeak(sentence, 0.62f, TranslationLanguage.ENGLISH.languageTag) }
       VerticalDividerMini()
-      AudioAction("跟读", Icons.Rounded.KeyboardVoice, actions.onListen)
+      AudioAction(uiText("跟读", "Repeat"), Icons.Rounded.KeyboardVoice) { actions.onListen(TranslationLanguage.ENGLISH.languageTag) }
     }
   }
 }
@@ -463,7 +511,7 @@ private fun HomeFeatureCard(state: MainUiState, actions: MainActions) {
 private fun QuickLookupGrid(actions: MainActions) {
   val words = listOf("derive", "eventually", "merge", "practice")
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Text("快捷查词", color = TextSecondary, fontSize = 17.sp)
+    Text(uiText("快捷查词", "Quick lookup"), color = TextSecondary, fontSize = 17.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       words.forEach { word ->
         OutlinedButton(
@@ -482,6 +530,11 @@ private fun QuickLookupGrid(actions: MainActions) {
 
 @Composable
 private fun TranslatePage(state: MainUiState, actions: MainActions, onImportClick: () -> Unit) {
+  val simultaneousStartMessage =
+    uiText(
+      "开始同传：识别后会自动生成离线词典结果",
+      "Interpretation started. Speech will be matched against the offline dictionary.",
+    )
   Column(
     Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 22.dp),
     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -493,7 +546,15 @@ private fun TranslatePage(state: MainUiState, actions: MainActions, onImportClic
           Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { actions.onTranslationMode(mode) }.padding(vertical = 4.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          Text(mode.label, color = if (active) TextPrimary else TextSecondary, fontSize = 23.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+          Text(
+            translationModeLabel(mode),
+            color = if (active) TextPrimary else TextSecondary,
+            fontSize = if (state.appLanguage == AppLanguage.ENGLISH) 18.sp else 23.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+          )
           if (active) {
             Spacer(Modifier.height(8.dp))
             Box(Modifier.size(8.dp).clip(CircleShape).background(TextPrimary))
@@ -501,35 +562,55 @@ private fun TranslatePage(state: MainUiState, actions: MainActions, onImportClic
         }
       }
       IconButton(onClick = onImportClick) {
-        Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = TextPrimary)
+        Icon(Icons.Rounded.FileUpload, contentDescription = uiText("导入词库", "Import dictionary"), tint = TextPrimary)
       }
     }
-    Row(
-      Modifier.clip(RoundedCornerShape(8.dp)).clickable { actions.onMessage("v1 固定 English → 简体中文；导入词库后匹配会更丰富") }.padding(vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-      Text("English", color = TextPrimary, fontSize = 22.sp)
-      Icon(Icons.Rounded.SwapHoriz, contentDescription = "切换语言", tint = TextPrimary)
-      Text("简体中文", color = TextPrimary, fontSize = 22.sp)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      TranslationLanguageButton(
+        language = state.translationSource,
+        appLanguage = state.appLanguage,
+        onClick = { actions.onTranslationSource(state.translationSource.opposite()) },
+        modifier = Modifier.weight(1f),
+      )
+      IconButton(onClick = actions.onSwapTranslationLanguages) {
+        Icon(Icons.Rounded.SwapHoriz, contentDescription = uiText("切换语言", "Swap languages"), tint = Blue)
+      }
+      TranslationLanguageButton(
+        language = state.translationTarget,
+        appLanguage = state.appLanguage,
+        onClick = { actions.onTranslationTarget(state.translationTarget.opposite()) },
+        modifier = Modifier.weight(1f),
+      )
     }
     Divider(color = Line)
     TextField(
       value = state.translationText,
       onValueChange = actions.onTranslationText,
       modifier = Modifier.fillMaxWidth().height(210.dp),
-      placeholder = { Text("请输入需要查找的内容", color = TextSecondary, fontSize = 21.sp) },
+      placeholder = {
+        Text(
+          if (state.translationSource == TranslationLanguage.ENGLISH) uiText("请输入英文内容", "Enter English text") else uiText("请输入中文内容", "Enter Chinese text"),
+          color = TextSecondary,
+          fontSize = 21.sp,
+        )
+      },
       colors = textFieldColors(),
       textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary, fontSize = 20.sp, lineHeight = 30.sp),
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-      PillButton("发音", dark = true) { actions.onSpeak(state.translationText.ifBlank { "Please enter something to pronounce." }, 1.0f) }
+      PillButton(uiText("发音", "Speak"), dark = true) {
+        actions.onSpeak(
+          state.translationText.ifBlank { "Please enter something to pronounce." },
+          1.0f,
+          state.translationSource.languageTag,
+        )
+      }
       Spacer(Modifier.width(12.dp))
-      PillButton(state.translationMode.label, dark = true) { actions.onRunTranslation() }
+      PillButton(translationModeLabel(state.translationMode), dark = true) { actions.onRunTranslation() }
     }
     if (state.translationOutput.isNotBlank()) {
       DarkPanel {
-        Text("结果", color = Blue, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(uiText("结果", "Result"), color = Blue, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
         Text(state.translationOutput, color = TextPrimary, fontSize = 17.sp, lineHeight = 26.sp)
       }
@@ -539,15 +620,15 @@ private fun TranslatePage(state: MainUiState, actions: MainActions, onImportClic
     Button(
       onClick = {
         if (state.translationMode == TranslationMode.Simultaneous) {
-          actions.onMessage("开始同传：请说英文，识别后会自动生成离线词典结果")
+          actions.onMessage(simultaneousStartMessage)
         }
-        actions.onListen()
+        actions.onListen(state.translationSource.languageTag)
       },
       modifier = Modifier.align(Alignment.CenterHorizontally).width(260.dp).height(64.dp),
       shape = RoundedCornerShape(36.dp),
       colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White),
     ) {
-      Text(if (state.translationMode == TranslationMode.Simultaneous) "开始同传" else "点击录音", fontSize = 22.sp)
+      Text(if (state.translationMode == TranslationMode.Simultaneous) uiText("开始同传", "Start interpreting") else uiText("点击录音", "Record"), fontSize = 22.sp)
     }
   }
 }
@@ -561,17 +642,17 @@ private fun NotebookPage(state: MainUiState, actions: MainActions, onImportClick
   ) {
     item {
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("所有生词本⌄", color = TextPrimary, fontSize = 27.sp, modifier = Modifier.weight(1f))
-        IconButton(onClick = onImportClick) { Icon(Icons.Rounded.FileUpload, contentDescription = "导入词库", tint = TextPrimary) }
+        Text(uiText("生词本", "Notebook"), color = TextPrimary, fontSize = 27.sp, modifier = Modifier.weight(1f))
+        IconButton(onClick = onImportClick) { Icon(Icons.Rounded.FileUpload, contentDescription = uiText("导入词库", "Import dictionary"), tint = TextPrimary) }
         IconButton(onClick = actions.onToggleNotebookSort) {
-          Icon(Icons.Rounded.MoreVert, contentDescription = "排序", tint = TextPrimary)
+          Icon(Icons.Rounded.MoreVert, contentDescription = uiText("排序", "Sort"), tint = TextPrimary)
         }
       }
     }
     item {
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-          if (state.notebookNewestFirst) "排序：最近添加" else "排序：A-Z",
+          if (state.notebookNewestFirst) uiText("排序：最近添加", "Sort: newest") else uiText("排序：A-Z", "Sort: A–Z"),
           color = TextSecondary,
           fontSize = 15.sp,
           modifier = Modifier.weight(1f),
@@ -579,7 +660,7 @@ private fun NotebookPage(state: MainUiState, actions: MainActions, onImportClick
         TextButton(onClick = actions.onToggleNotebookSort) {
           Icon(Icons.Rounded.Sort, contentDescription = null, tint = Blue, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
-          Text("切换排序", color = Blue)
+          Text(uiText("切换排序", "Change sort"), color = Blue)
         }
       }
     }
@@ -587,20 +668,23 @@ private fun NotebookPage(state: MainUiState, actions: MainActions, onImportClick
       SearchField(
         value = state.notebookFilter,
         onValueChange = actions.onNotebookFilter,
-        placeholder = "筛选当前列表中的单词",
+        placeholder = uiText("筛选当前列表中的单词", "Filter this notebook"),
         leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary) },
       )
     }
     if (state.notebook.isEmpty()) {
       item {
         DarkPanel {
-          EmptyHint("生词本还没有单词。查词后点加入，或直接导入词库。")
+          EmptyHint(uiText("生词本还没有单词。查词后点加入，或直接导入词库。", "Your notebook is empty. Add a search result or import a dictionary."))
           Spacer(Modifier.height(12.dp))
-          PillButton("导入词库", dark = false, onClick = onImportClick)
+          PillButton(uiText("导入词库", "Import dictionary"), dark = false, onClick = onImportClick)
         }
       }
     } else {
-      item { DateHeader("2024-09-29 (${state.notebook.size})") }
+      item {
+        val timestamp = state.notebook.firstOrNull()?.addedAt ?: System.currentTimeMillis()
+        DateHeader("${EnglishDates.dateLabel(timestamp)} (${state.notebook.size})")
+      }
       items(state.notebook, key = { it.word }) { word ->
         NotebookRow(word = word, actions = actions)
       }
@@ -617,21 +701,21 @@ private fun StudyPage(state: MainUiState, actions: MainActions) {
   ) {
     item {
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("学习", color = TextPrimary, fontSize = 28.sp, modifier = Modifier.weight(1f))
+        Text(uiText("学习", "Study"), color = TextPrimary, fontSize = 28.sp, modifier = Modifier.weight(1f))
         IconButton(onClick = { actions.onStudyPanel(StudyPanel.Settings) }) {
-          Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = TextPrimary)
+          Icon(Icons.Rounded.MoreVert, contentDescription = uiText("学习设置", "Study settings"), tint = TextPrimary)
         }
       }
     }
     item { StudyPlanCard(state, actions) }
-    item { Text("学习进度", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold) }
+    item { Text(uiText("学习进度", "Study progress"), color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold) }
     item {
       DarkPanel {
-        MenuLine(Icons.Rounded.Article, "单词列表", "查看今日队列 ${state.studyQueue.size} / ${state.dailyNewGoal} 个") { actions.onStudyPanel(StudyPanel.WordList) }
+        MenuLine(Icons.Rounded.Article, uiText("单词列表", "Word list"), uiText("查看今日队列 ${state.studyQueue.size} / ${state.dailyNewGoal} 个", "Today's queue: ${state.studyQueue.size} / ${state.dailyNewGoal}")) { actions.onStudyPanel(StudyPanel.WordList) }
         Divider(color = Line)
-        MenuLine(Icons.Rounded.BarChart, "进度统计", "掌握 ${state.stats.mastered} 个，学习中 ${state.stats.learning} 个") { actions.onStudyPanel(StudyPanel.Stats) }
+        MenuLine(Icons.Rounded.BarChart, uiText("进度统计", "Progress"), uiText("掌握 ${state.stats.mastered} 个，学习中 ${state.stats.learning} 个", "${state.stats.mastered} mastered, ${state.stats.learning} learning")) { actions.onStudyPanel(StudyPanel.Stats) }
         Divider(color = Line)
-        MenuLine(Icons.Rounded.Settings, "学习设置", "每日新词 ${state.dailyNewGoal}，${studyOrderLabel(state.studyOrderMode)}，简单间隔复习") { actions.onStudyPanel(StudyPanel.Settings) }
+        MenuLine(Icons.Rounded.Settings, uiText("学习设置", "Study settings"), uiText("每日新词 ${state.dailyNewGoal}，${studyOrderLabel(state.studyOrderMode)}，简单间隔复习", "${state.dailyNewGoal} new words, ${studyOrderLabel(state.studyOrderMode)}, spaced review")) { actions.onStudyPanel(StudyPanel.Settings) }
       }
     }
     item {
@@ -639,14 +723,13 @@ private fun StudyPage(state: MainUiState, actions: MainActions) {
     }
     if (state.studyPanel == StudyPanel.Session) {
       if (state.studyQueue.isEmpty()) {
-        item { EmptyHint("当前没有待学单词，导入词库后会自动生成学习队列。") }
+        item { EmptyHint(uiText("当前没有待学单词，导入词库后会自动生成学习队列。", "There are no words to study. Import a dictionary to build a queue.")) }
       } else {
         items(state.studyQueue, key = { it.word }) { word ->
           StudyWordCard(word, actions)
         }
       }
     }
-    item { Text("英语活动", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold) }
   }
 }
 
@@ -657,7 +740,7 @@ private fun MinePage(state: MainUiState, actions: MainActions, onImportClick: ()
     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 120.dp),
     verticalArrangement = Arrangement.spacedBy(18.dp),
   ) {
-    item { Text("我的", color = TextPrimary, fontSize = 28.sp) }
+    item { Text(uiText("我的", "Me"), color = TextPrimary, fontSize = 28.sp) }
     item {
       DarkPanel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -667,25 +750,35 @@ private fun MinePage(state: MainUiState, actions: MainActions, onImportClick: ()
           Spacer(Modifier.width(16.dp))
           Column(Modifier.weight(1f)) {
             Text("English Learner", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Text("离线词库 · 每日计划 · 生词复习", color = TextSecondary, fontSize = 15.sp)
+            Text(uiText("离线词库 · 每日计划 · 生词复习", "Offline dictionary · Daily plan · Review"), color = TextSecondary, fontSize = 15.sp)
           }
         }
       }
     }
     item {
       DarkPanel {
-        MenuLine(Icons.Rounded.FileUpload, "导入词库", "CSV / TXT / JSON", onImportClick)
+        MenuLine(Icons.Rounded.FileUpload, uiText("导入词库", "Import dictionary"), "CSV / TXT / JSON", onImportClick)
         Divider(color = Line)
-        MenuLine(Icons.Rounded.Add, "导入示例词库", "无需准备文件，马上验证查词和学习", actions.onImportSample)
+        MenuLine(Icons.Rounded.Add, uiText("导入示例词库", "Import sample dictionary"), uiText("无需准备文件，马上验证查词和学习", "Try search and study without preparing a file"), actions.onImportSample)
         Divider(color = Line)
-        MenuLine(Icons.Rounded.Description, "词库来源", "内置种子词兼容 ECDICT 字段") { actions.onSelectTab(AppTab.Dictionary) }
+        MenuLine(Icons.Rounded.Description, uiText("词库来源", "Dictionary source"), uiText("内置词库兼容 ECDICT 字段", "Bundled dictionary using ECDICT-compatible fields")) { actions.onSelectTab(AppTab.Dictionary) }
         Divider(color = Line)
-        MenuLine(Icons.Rounded.Tune, "学习设置", "每日新词 ${state.dailyNewGoal}，${studyOrderLabel(state.studyOrderMode)}，间隔复习") {
+        MenuLine(Icons.Rounded.Tune, uiText("学习设置", "Study settings"), uiText("每日新词 ${state.dailyNewGoal}，${studyOrderLabel(state.studyOrderMode)}，间隔复习", "${state.dailyNewGoal} new words, ${studyOrderLabel(state.studyOrderMode)}, spaced review")) {
           actions.onSelectTab(AppTab.Study)
           actions.onStudyPanel(StudyPanel.Settings)
         }
         Divider(color = Line)
-        MenuLine(Icons.Rounded.CameraAlt, "拍照记录", "已获取预览 ${state.capturedPhotoCount} 次") { actions.onCamera() }
+        MenuLine(
+          Icons.Rounded.Language,
+          uiText("界面语言", "Interface language"),
+          if (state.appLanguage == AppLanguage.ENGLISH) "English" else "简体中文",
+        ) {
+          actions.onAppLanguage(
+            if (state.appLanguage == AppLanguage.ENGLISH) AppLanguage.SIMPLIFIED_CHINESE else AppLanguage.ENGLISH,
+          )
+        }
+        Divider(color = Line)
+        MenuLine(Icons.Rounded.CameraAlt, uiText("拍照记录", "Camera preview"), uiText("已获取预览 ${state.capturedPhotoCount} 次", "${state.capturedPhotoCount} previews captured")) { actions.onCamera() }
       }
     }
   }
@@ -694,10 +787,10 @@ private fun MinePage(state: MainUiState, actions: MainActions, onImportClick: ()
 @Composable
 private fun StudyPanelContent(state: MainUiState, actions: MainActions) {
   when (state.studyPanel) {
-    StudyPanel.Session -> Text("今日队列", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+    StudyPanel.Session -> Text(uiText("今日队列", "Today's queue"), color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
     StudyPanel.WordList ->
       DarkPanel {
-        Text("单词列表", color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+        Text(uiText("单词列表", "Word list"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(12.dp))
         state.studyQueue.take(8).forEach { word ->
           Row(
@@ -711,51 +804,51 @@ private fun StudyPanelContent(state: MainUiState, actions: MainActions) {
       }
     StudyPanel.Stats ->
       DarkPanel {
-        Text("进度统计", color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+        Text(uiText("进度统计", "Progress"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(14.dp))
-        ProgressLine("学习中", state.stats.learning, state.stats.total)
-        ProgressLine("已掌握", state.stats.mastered, state.stats.total)
-        ProgressLine("未学习", state.stats.unseen, state.stats.total)
+        ProgressLine(uiText("学习中", "Learning"), state.stats.learning, state.stats.total)
+        ProgressLine(uiText("已掌握", "Mastered"), state.stats.mastered, state.stats.total)
+        ProgressLine(uiText("未学习", "Unseen"), state.stats.unseen, state.stats.total)
         Spacer(Modifier.height(10.dp))
-        Text("待复习 ${state.stats.dueReview} 个，今日新词 ${state.stats.todayNew} 个。", color = TextSecondary, fontSize = 16.sp)
+        Text(uiText("待复习 ${state.stats.dueReview} 个，今日新词 ${state.stats.todayNew} 个。", "${state.stats.dueReview} due for review and ${state.stats.todayNew} new words today."), color = TextSecondary, fontSize = 16.sp)
       }
     StudyPanel.Settings ->
       DarkPanel {
-        Text("学习设置", color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+        Text(uiText("学习设置", "Study settings"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text("每日新词", color = TextPrimary, fontSize = 17.sp, modifier = Modifier.weight(1f))
+          Text(uiText("每日新词", "Daily new words"), color = TextPrimary, fontSize = 17.sp, modifier = Modifier.weight(1f))
           IconButton(onClick = { actions.onChangeDailyGoal(-10) }) {
-            Icon(Icons.Rounded.Remove, contentDescription = "减少每日新词", tint = Blue)
+            Icon(Icons.Rounded.Remove, contentDescription = uiText("减少每日新词", "Decrease daily new words"), tint = Blue)
           }
-          Text("${state.dailyNewGoal} 个", color = TextPrimary, fontSize = 18.sp, modifier = Modifier.width(70.dp), textAlign = TextAlign.Center)
+          Text(uiText("${state.dailyNewGoal} 个", "${state.dailyNewGoal}"), color = TextPrimary, fontSize = 18.sp, modifier = Modifier.width(70.dp), textAlign = TextAlign.Center)
           IconButton(onClick = { actions.onChangeDailyGoal(10) }) {
-            Icon(Icons.Rounded.Add, contentDescription = "增加每日新词", tint = Blue)
+            Icon(Icons.Rounded.Add, contentDescription = uiText("增加每日新词", "Increase daily new words"), tint = Blue)
           }
         }
-        Text("学习顺序", color = TextPrimary, fontSize = 17.sp)
+        Text(uiText("学习顺序", "Study order"), color = TextPrimary, fontSize = 17.sp)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           StudyOrderButton(
-            label = "顺序",
+            label = uiText("顺序", "Sequential"),
             active = state.studyOrderMode == StudyOrderMode.SEQUENTIAL,
             onClick = { actions.onStudyOrderMode(StudyOrderMode.SEQUENTIAL) },
             modifier = Modifier.weight(1f),
           )
           StudyOrderButton(
-            label = "乱序",
+            label = uiText("乱序", "Random"),
             active = state.studyOrderMode == StudyOrderMode.RANDOM,
             onClick = { actions.onStudyOrderMode(StudyOrderMode.RANDOM) },
             modifier = Modifier.weight(1f),
           )
         }
         Spacer(Modifier.height(8.dp))
-        SettingRow("复习间隔", "当天 / 1 / 3 / 7 / 15 天")
-        SettingRow("词库", "内置 + 可导入 CSV/TXT/JSON")
+        SettingRow(uiText("复习间隔", "Review intervals"), uiText("当天 / 1 / 3 / 7 / 15 天", "Today / 1 / 3 / 7 / 15 days"))
+        SettingRow(uiText("词库", "Dictionary"), uiText("内置 + 可导入 CSV/TXT/JSON", "Bundled + CSV/TXT/JSON imports"))
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          PillButton("恢复 90", dark = true, onClick = actions.onResetDailyGoal)
-          PillButton("刷新队列", dark = false, onClick = actions.onStartStudy)
+          PillButton(uiText("恢复 90", "Reset to 90"), dark = true, onClick = actions.onResetDailyGoal)
+          PillButton(uiText("刷新队列", "Refresh queue"), dark = false, onClick = actions.onStartStudy)
         }
       }
   }
@@ -800,6 +893,24 @@ private fun StudyOrderButton(label: String, active: Boolean, onClick: () -> Unit
 }
 
 @Composable
+private fun TranslationLanguageButton(
+  language: TranslationLanguage,
+  appLanguage: AppLanguage,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  OutlinedButton(
+    onClick = onClick,
+    modifier = modifier.height(50.dp),
+    shape = RoundedCornerShape(8.dp),
+    border = BorderStroke(1.dp, Line),
+    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary, containerColor = SurfaceA),
+  ) {
+    Text(translationLanguageLabel(language, appLanguage), maxLines = 1, overflow = TextOverflow.Ellipsis)
+  }
+}
+
+@Composable
 private fun BottomNav(selected: AppTab, onSelect: (AppTab) -> Unit) {
   val focusManager = LocalFocusManager.current
   Row(
@@ -831,8 +942,8 @@ private fun NavItem(tab: AppTab, selected: AppTab, icon: ImageVector, onSelect: 
     modifier = modifier.height(82.dp).clip(RoundedCornerShape(8.dp)).clickable { onSelect(tab) }.padding(vertical = 4.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    Icon(icon, contentDescription = tab.label, tint = if (active) Blue else TextSecondary, modifier = Modifier.size(31.dp))
-    Text(tab.label, color = if (active) Blue else TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Icon(icon, contentDescription = appTabLabel(tab), tint = if (active) Blue else TextSecondary, modifier = Modifier.size(31.dp))
+    Text(appTabLabel(tab), color = if (active) Blue else TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
   }
 }
 
@@ -899,14 +1010,14 @@ private fun TabLabel(text: String, active: Boolean, onClick: () -> Unit = {}) {
 private fun WordResultCard(word: WordWithStudy, actions: MainActions) {
   DarkPanel {
     Row(verticalAlignment = Alignment.Top) {
-      IconButton(onClick = { actions.onSpeak(word.word, 1.0f) }) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "发音", tint = Blue)
+      IconButton(onClick = { actions.onSpeak(word.word, 1.0f, TranslationLanguage.ENGLISH.languageTag) }) {
+        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = uiText("发音", "Pronounce"), tint = Blue)
       }
       Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text(word.word, color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
           IconButton(onClick = { actions.onAddNotebook(word.word) }) {
-            Icon(Icons.Rounded.BookmarkAdd, contentDescription = "加入生词本", tint = Blue)
+            Icon(Icons.Rounded.BookmarkAdd, contentDescription = uiText("加入生词本", "Add to notebook"), tint = Blue)
           }
         }
         if (word.phonetic.isNotBlank()) Text(word.phonetic, color = TextSecondary, fontSize = 16.sp)
@@ -922,15 +1033,15 @@ private fun WordResultCard(word: WordWithStudy, actions: MainActions) {
 private fun NotebookRow(word: WordWithStudy, actions: MainActions) {
   Column {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { actions.onOpenWord(word.word) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-      IconButton(onClick = { actions.onSpeak(word.word, 1.0f) }) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "发音", tint = Blue)
+      IconButton(onClick = { actions.onSpeak(word.word, 1.0f, TranslationLanguage.ENGLISH.languageTag) }) {
+        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = uiText("发音", "Pronounce"), tint = Blue)
       }
       Column(Modifier.weight(1f)) {
         Text(word.word, color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
         Text("${word.pos.ifBlank { "word" }} · ${word.translation}", color = TextSecondary, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
       }
       IconButton(onClick = { actions.onIgnoreWord(word.word) }) {
-        Icon(Icons.Rounded.Close, contentDescription = "移出", tint = TextSecondary)
+        Icon(Icons.Rounded.Close, contentDescription = uiText("移出", "Remove"), tint = TextSecondary)
       }
     }
     Divider(color = Line)
@@ -946,13 +1057,10 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions) {
   ) {
     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (state.studyPanel == StudyPanel.Session) "当前尚未打卡" else state.studyPanel.label, color = TextSecondary, fontSize = 19.sp)
+        Text(if (state.studyPanel == StudyPanel.Session) uiText("当前尚未打卡", "Not checked in yet") else studyPanelLabel(state.studyPanel), color = TextSecondary, fontSize = 19.sp)
         Spacer(Modifier.width(12.dp))
-        Text("去打卡", color = Blue, fontSize = 17.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { actions.onStartStudy() }.padding(4.dp))
+        Text(uiText("去打卡", "Check in"), color = Blue, fontSize = 17.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { actions.onStartStudy() }.padding(4.dp))
         Spacer(Modifier.weight(1f))
-        AvatarDots()
-        Spacer(Modifier.width(14.dp))
-        Text("找同桌", color = Blue, fontSize = 17.sp)
       }
       Divider(color = Line)
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -960,13 +1068,13 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions) {
           Modifier.width(120.dp).height(66.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF101010)),
           contentAlignment = Alignment.Center,
         ) {
-          Text("四级词汇${studyOrderLabel(state.studyOrderMode)}\n版", color = TextPrimary, fontSize = 15.sp, lineHeight = 20.sp)
+          Text(uiText("四级词汇\n${studyOrderLabel(state.studyOrderMode)}", "CET-4\n${studyOrderLabel(state.studyOrderMode)}"), color = TextPrimary, fontSize = 15.sp, lineHeight = 20.sp)
         }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("四级词汇${studyOrderLabel(state.studyOrderMode)}版", color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("更换", color = Blue, fontSize = 16.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { actions.onImportSample() }.padding(4.dp))
+            Text(uiText("四级词汇 · ${studyOrderLabel(state.studyOrderMode)}", "CET-4 · ${studyOrderLabel(state.studyOrderMode)}"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text(uiText("导入示例", "Import sample"), color = Blue, fontSize = 16.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { actions.onImportSample() }.padding(4.dp))
           }
           Spacer(Modifier.height(16.dp))
           LinearProgressIndicator(
@@ -976,27 +1084,27 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions) {
             trackColor = SurfaceB,
           )
           Spacer(Modifier.height(14.dp))
-          Text("学习中 ${state.stats.learning}    已掌握 ${state.stats.mastered}    未学 ${state.stats.unseen} / ${state.stats.total}", color = TextSecondary, fontSize = 16.sp)
+          Text(uiText("学习中 ${state.stats.learning}    已掌握 ${state.stats.mastered}    未学 ${state.stats.unseen} / ${state.stats.total}", "Learning ${state.stats.learning}    Mastered ${state.stats.mastered}    Unseen ${state.stats.unseen} / ${state.stats.total}"), color = TextSecondary, fontSize = 16.sp)
         }
       }
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StudyOrderButton(
-          label = "顺序",
+          label = uiText("顺序", "Sequential"),
           active = state.studyOrderMode == StudyOrderMode.SEQUENTIAL,
           onClick = { actions.onStudyOrderMode(StudyOrderMode.SEQUENTIAL) },
           modifier = Modifier.weight(1f),
         )
         StudyOrderButton(
-          label = "乱序",
+          label = uiText("乱序", "Random"),
           active = state.studyOrderMode == StudyOrderMode.RANDOM,
           onClick = { actions.onStudyOrderMode(StudyOrderMode.RANDOM) },
           modifier = Modifier.weight(1f),
         )
       }
       Row(verticalAlignment = Alignment.Bottom) {
-        StatNumber(state.stats.todayNew.toString(), "待学新词 ›")
+        StatNumber(state.stats.todayNew.toString(), uiText("待学新词", "New words"))
         Spacer(Modifier.width(34.dp))
-        StatNumber(state.stats.dueReview.toString(), "待复习 ›")
+        StatNumber(state.stats.dueReview.toString(), uiText("待复习", "Due review"))
         Spacer(Modifier.weight(1f))
         Button(
           onClick = actions.onStartStudy,
@@ -1004,7 +1112,7 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions) {
           shape = RoundedCornerShape(34.dp),
           colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White),
         ) {
-          Text("开始学习", fontSize = 21.sp)
+          Text(uiText("开始学习", "Start studying"), fontSize = 21.sp)
         }
       }
     }
@@ -1021,8 +1129,8 @@ private fun StudyWordCard(word: WordWithStudy, actions: MainActions) {
         Spacer(Modifier.height(6.dp))
         Text(word.translation, color = TextPrimary, fontSize = 17.sp)
       }
-      IconButton(onClick = { actions.onSpeak(word.word, 0.9f) }) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "发音", tint = Blue)
+      IconButton(onClick = { actions.onSpeak(word.word, 0.9f, TranslationLanguage.ENGLISH.languageTag) }) {
+        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = uiText("发音", "Pronounce"), tint = Blue)
       }
     }
     Spacer(Modifier.height(12.dp))
@@ -1030,19 +1138,19 @@ private fun StudyWordCard(word: WordWithStudy, actions: MainActions) {
       TextButton(onClick = { actions.onAddNotebook(word.word) }, modifier = Modifier.weight(1f)) {
         Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = Blue, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("加入生词", color = Blue)
+        Text(uiText("加入生词", "Add to notebook"), color = Blue)
       }
       TextButton(onClick = { actions.onIgnoreWord(word.word) }, modifier = Modifier.weight(1f)) {
         Icon(Icons.Rounded.Close, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("忽略", color = TextSecondary)
+        Text(uiText("忽略", "Ignore"), color = TextSecondary)
       }
     }
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      OutlinedButton(onClick = { actions.onGrade(word.word, StudyGrade.FORGOT) }, colors = outlineButtonColors(), modifier = Modifier.weight(1f)) { Text("不认识") }
-      OutlinedButton(onClick = { actions.onGrade(word.word, StudyGrade.FAMILIAR) }, colors = outlineButtonColors(), modifier = Modifier.weight(1f)) { Text("模糊") }
-      Button(onClick = { actions.onGrade(word.word, StudyGrade.KNOWN) }, colors = ButtonDefaults.buttonColors(containerColor = Blue), modifier = Modifier.weight(1f)) { Text("认识") }
+      OutlinedButton(onClick = { actions.onGrade(word.word, StudyGrade.FORGOT) }, colors = outlineButtonColors(), modifier = Modifier.weight(1f)) { Text(uiText("不认识", "Forgot")) }
+      OutlinedButton(onClick = { actions.onGrade(word.word, StudyGrade.FAMILIAR) }, colors = outlineButtonColors(), modifier = Modifier.weight(1f)) { Text(uiText("模糊", "Familiar")) }
+      Button(onClick = { actions.onGrade(word.word, StudyGrade.KNOWN) }, colors = ButtonDefaults.buttonColors(containerColor = Blue), modifier = Modifier.weight(1f)) { Text(uiText("认识", "Known")) }
     }
   }
 }
@@ -1079,16 +1187,14 @@ private fun ImportStrip(onClick: () -> Unit) {
   ) {
     Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = Blue)
     Spacer(Modifier.width(12.dp))
-    Text("导入 CSV / TXT / JSON 词库", color = TextPrimary, fontSize = 17.sp, modifier = Modifier.weight(1f))
-    Text("选择文件", color = Blue, fontSize = 16.sp)
+    Text(uiText("导入 CSV / TXT / JSON 词库", "Import a CSV / TXT / JSON dictionary"), color = TextPrimary, fontSize = 17.sp, modifier = Modifier.weight(1f))
+    Text(uiText("选择文件", "Choose file"), color = Blue, fontSize = 16.sp)
   }
 }
 
 @Composable
 private fun DateHeader(text: String) {
   Row(Modifier.fillMaxWidth().background(SurfaceA).padding(vertical = 16.dp, horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-    Text("⌄", color = TextSecondary, fontSize = 26.sp)
-    Spacer(Modifier.width(10.dp))
     Text(text, color = TextPrimary, fontSize = 23.sp)
   }
 }
@@ -1149,33 +1255,106 @@ private fun progressOf(state: MainUiState): Float {
   return (state.stats.mastered + state.stats.learning).toFloat() / state.stats.total.toFloat()
 }
 
+@Composable
 private fun studyOrderLabel(mode: StudyOrderMode): String =
   when (mode) {
-    StudyOrderMode.SEQUENTIAL -> "顺序"
-    StudyOrderMode.RANDOM -> "乱序"
+    StudyOrderMode.SEQUENTIAL -> uiText("顺序", "Sequential")
+    StudyOrderMode.RANDOM -> uiText("乱序", "Random")
   }
 
+private fun translationLanguageLabel(language: TranslationLanguage, appLanguage: AppLanguage): String =
+  when (language) {
+    TranslationLanguage.ENGLISH -> "English"
+    TranslationLanguage.SIMPLIFIED_CHINESE -> if (appLanguage == AppLanguage.ENGLISH) "Chinese" else "简体中文"
+  }
+
+@Composable
+private fun appTabLabel(tab: AppTab): String =
+  when (tab) {
+    AppTab.Dictionary -> uiText("词典", "Dictionary")
+    AppTab.Translate -> uiText("翻译写作", "Translate")
+    AppTab.Notebook -> uiText("生词笔记", "Notebook")
+    AppTab.Study -> uiText("学习", "Study")
+    AppTab.Mine -> uiText("我的", "Me")
+  }
+
+@Composable
+private fun homeFeatureLabel(feature: HomeFeature): String =
+  when (feature) {
+    HomeFeature.Sentence -> uiText("每日一句", "Daily sentence")
+    HomeFeature.Listening -> uiText("每日听力", "Daily listening")
+    HomeFeature.Dubbing -> uiText("跟读练习", "Speaking practice")
+  }
+
+@Composable
+private fun translationModeLabel(mode: TranslationMode): String =
+  when (mode) {
+    TranslationMode.Translate -> uiText("翻译", "Translate")
+    TranslationMode.Proofread -> uiText("批改", "Proofread")
+    TranslationMode.Simultaneous -> uiText("同传", "Interpret")
+    TranslationMode.Dialogue -> uiText("对话", "Dialogue")
+  }
+
+@Composable
+private fun studyPanelLabel(panel: StudyPanel): String =
+  when (panel) {
+    StudyPanel.Session -> uiText("开始学习", "Start studying")
+    StudyPanel.WordList -> uiText("单词列表", "Word list")
+    StudyPanel.Stats -> uiText("进度统计", "Progress")
+    StudyPanel.Settings -> uiText("学习设置", "Study settings")
+  }
+
+@Composable
+private fun uiText(chinese: String, english: String): String =
+  localized(LocalAppLanguage.current, chinese, english)
+
+private fun localized(language: AppLanguage, chinese: String, english: String): String =
+  if (language == AppLanguage.ENGLISH) english else chinese
+
 private class SpeechTools(
-  val speak: (String, Float) -> Unit,
-  val listen: () -> Unit,
+  val speak: (String, Float, String) -> Unit,
+  val listen: (String) -> Unit,
   val message: (String) -> Unit,
 )
 
 @Composable
-private fun rememberSpeechTools(onResult: (String) -> Unit, onMessage: (String) -> Unit): SpeechTools {
+private fun rememberSpeechTools(
+  appLanguage: AppLanguage,
+  onResult: (String) -> Unit,
+  onMessage: (String) -> Unit,
+): SpeechTools {
   val context = LocalContext.current
+  val currentAppLanguage by rememberUpdatedState(appLanguage)
   val currentOnResult by rememberUpdatedState(onResult)
   val currentOnMessage by rememberUpdatedState(onMessage)
   var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-  val permissionLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      if (!granted) currentOnMessage("需要录音权限才能语音输入")
-    }
+  var pendingLanguageTag by remember { mutableStateOf<String?>(null) }
   val speechLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       if (result.resultCode == Activity.RESULT_OK) {
         val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
         if (text.isNotBlank()) currentOnResult(text)
+      }
+    }
+  fun launchSpeech(languageTag: String) {
+    val intent =
+      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+        .putExtra(RecognizerIntent.EXTRA_PROMPT, if (languageTag.startsWith("zh")) "请说中文" else "Speak English")
+    runCatching { speechLauncher.launch(intent) }
+      .onFailure { currentOnMessage(localized(currentAppLanguage, "当前设备没有可用的语音识别服务", "No speech recognition service is available")) }
+  }
+  val permissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        pendingLanguageTag?.let { languageTag ->
+          pendingLanguageTag = null
+          launchSpeech(languageTag)
+        }
+      } else {
+        pendingLanguageTag = null
+        currentOnMessage(localized(currentAppLanguage, "需要录音权限才能语音输入", "Microphone permission is required for voice input"))
       }
     }
 
@@ -1189,35 +1368,30 @@ private fun rememberSpeechTools(onResult: (String) -> Unit, onMessage: (String) 
 
   return remember {
     SpeechTools(
-      speak = { text, rate ->
+      speak = { text, rate, languageTag ->
         val cleaned = text.trim()
         if (cleaned.isBlank()) {
-          currentOnMessage("没有可发音的内容")
+          currentOnMessage(localized(currentAppLanguage, "没有可发音的内容", "There is no text to pronounce"))
         } else {
           val engine =
             tts
               ?: TextToSpeech(context) { status ->
-                if (status != TextToSpeech.SUCCESS) currentOnMessage("系统发音初始化失败")
+                if (status != TextToSpeech.SUCCESS) currentOnMessage(localized(currentAppLanguage, "系统发音初始化失败", "Text-to-speech failed to initialize"))
               }.also {
-                it.language = Locale.US
                 tts = it
               }
+          engine.language = Locale.forLanguageTag(languageTag)
           engine.setSpeechRate(rate)
           engine.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, "english-${System.currentTimeMillis()}")
         }
       },
-      listen = {
+      listen = { languageTag ->
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
+          pendingLanguageTag = languageTag
           permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-          val intent =
-            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-              .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-              .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
-              .putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak English")
-          runCatching { speechLauncher.launch(intent) }
-            .onFailure { currentOnMessage("当前设备没有可用的语音识别服务") }
+          launchSpeech(languageTag)
         }
       },
       message = { currentOnMessage(it) },
@@ -1264,12 +1438,16 @@ private fun previewActions() =
     onDictionarySubmit = {},
     onHomeFeature = {},
     onTranslationMode = {},
+    onTranslationSource = {},
+    onTranslationTarget = {},
+    onSwapTranslationLanguages = {},
     onRunTranslation = {},
     onTranslationText = {},
     onNotebookFilter = {},
     onToggleNotebookSort = {},
     onStudyPanel = {},
     onStudyOrderMode = {},
+    onAppLanguage = {},
     onStartStudy = {},
     onChangeDailyGoal = {},
     onResetDailyGoal = {},
@@ -1283,7 +1461,7 @@ private fun previewActions() =
     onImportSample = {},
     onCameraCaptured = {},
     onDismissSnackbar = {},
-    onSpeak = { _, _ -> },
+    onSpeak = { _, _, _ -> },
     onListen = {},
     onCamera = {},
     onMessage = {},
