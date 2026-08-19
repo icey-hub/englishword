@@ -68,4 +68,31 @@ class EnglishRepositoryTranslationTest {
 
     assertEquals("keep this", output)
   }
+
+  @Test
+  fun sparseImportDoesNotEraseExistingRichFields() {
+    store.upsertWords(
+      listOf(
+        WordEntry(
+          word = "preserve",
+          translation = "保留",
+          phonetic = "/prɪˈzɜːrv/",
+          definition = "to keep something",
+          pos = "v.",
+          tag = "cet4",
+          example = "Preserve the useful context.",
+          source = "curated",
+        ),
+      ),
+    )
+    store.ensureWordBook(WordBook("user.sparse", "稀疏导入", "Sparse import", isBuiltin = false))
+    store.upsertWords(listOf(WordEntry(word = "preserve", translation = "保存", source = "import")), "user.sparse")
+
+    val restored = store.exactWord("preserve")
+    assertEquals("/prɪˈzɜːrv/", restored?.phonetic)
+    assertEquals("to keep something", restored?.definition)
+    assertEquals("v.", restored?.pos)
+    assertEquals("Preserve the useful context.", restored?.example)
+    assertEquals("curated", restored?.source)
+  }
 }

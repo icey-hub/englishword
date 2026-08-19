@@ -51,5 +51,5 @@ object BuiltinWords {
       WordEntry("update", "更新", "/ˌʌpˈdeɪt/", "to make something more modern or current", "v.", "cet4", "Update your word book by import."),
       WordEntry("valid", "有效的；合理的", "/ˈvælɪd/", "acceptable or legally correct", "adj.", "cet6", "The file must contain valid words."),
       WordEntry("visual", "视觉的", "/ˈvɪʒuəl/", "related to seeing", "adj.", "cet4;cet6", "The progress card gives visual feedback."),
-    )
+    ).map { it.copy(source = "curated") }
 }

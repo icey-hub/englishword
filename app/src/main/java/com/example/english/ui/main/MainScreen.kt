@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,6 +96,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -103,6 +107,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -123,9 +128,14 @@ import com.codex.english.data.StudyGrade
 import com.codex.english.data.StudyOrderMode
 import com.codex.english.data.StudyStatus
 import com.codex.english.data.TranslationLanguage
+import com.codex.english.data.WordBook
+import com.codex.english.data.WordBookCatalog
 import com.codex.english.data.WordWithStudy
 import com.codex.english.theme.EnglishTheme
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Blue = Color(0xFF1E90FF)
 private val Background = Color.Black
@@ -146,9 +156,11 @@ fun MainScreen(modifier: Modifier = Modifier) {
           EnglishRepository(EnglishStore.get(context)),
           EnglishSettingsStore.get(context),
           remember(context) {
-            runCatching {
-              context.assets.open("ecdict_core.csv").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            }.getOrNull()
+            {
+              runCatching {
+                context.assets.open("ecdict_core.csv").bufferedReader(Charsets.UTF_8).use { it.readText() }
+              }.getOrNull()
+            }
           },
         ),
     )
@@ -177,6 +189,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
       onToggleNotebookSort = viewModel::toggleNotebookSort,
       onStudyPanel = viewModel::selectStudyPanel,
       onStudyOrderMode = viewModel::selectStudyOrderMode,
+      onWordBook = viewModel::selectWordBook,
       onAppLanguage = { language ->
         viewModel.selectAppLanguage(language)
         (context as? Activity)?.recreate()
@@ -226,6 +239,7 @@ data class MainActions(
   val onToggleNotebookSort: () -> Unit,
   val onStudyPanel: (StudyPanel) -> Unit,
   val onStudyOrderMode: (StudyOrderMode) -> Unit,
+  val onWordBook: (String) -> Unit,
   val onAppLanguage: (AppLanguage) -> Unit,
   val onStartStudy: () -> Unit,
   val onChangeDailyGoal: (Int) -> Unit,
@@ -250,22 +264,28 @@ data class MainActions(
 fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifier = Modifier) {
   val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
+  val coroutineScope = rememberCoroutineScope()
+  var showWordBookPicker by remember { mutableStateOf(false) }
   val importLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
-        runCatching {
-          context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-        }
-          .onSuccess { content -> actions.onImport(uri.lastPathSegment, content) }
-          .onFailure {
+        coroutineScope.launch {
+          try {
+            val content =
+              withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+              }
+            actions.onImport(uri.lastPathSegment, content)
+          } catch (error: Exception) {
             actions.onMessage(
               localized(
                 state.appLanguage,
-                "导入失败：${it.message ?: "无法读取文件"}",
-                "Import failed: ${it.message ?: "unable to read the file"}",
+                "导入失败：${error.message ?: "无法读取文件"}",
+                "Import failed: ${error.message ?: "unable to read the file"}",
               ),
             )
           }
+        }
       }
     }
   val cameraLauncher =
@@ -323,6 +343,7 @@ fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifi
                 state = state,
                 actions = pageActions,
                 onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
+                onOpenWordBookPicker = { showWordBookPicker = true },
               )
             AppTab.Translate -> TranslatePage(state, pageActions, onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) })
             AppTab.Notebook ->
@@ -331,18 +352,37 @@ fun MainScreenContent(state: MainUiState, actions: MainActions, modifier: Modifi
                 actions = pageActions,
                 onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
               )
-            AppTab.Study -> StudyPage(state, pageActions)
-            AppTab.Mine -> MinePage(state, pageActions, onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) })
+            AppTab.Study -> StudyPage(state, pageActions, onOpenWordBookPicker = { showWordBookPicker = true })
+            AppTab.Mine ->
+              MinePage(
+                state,
+                pageActions,
+                onImportClick = { importLauncher.launch(arrayOf("text/*", "application/json", "text/comma-separated-values")) },
+                onOpenWordBookPicker = { showWordBookPicker = true },
+              )
           }
         }
       }
+    }
+    if (showWordBookPicker) {
+      WordBookPickerDialog(
+        state = state,
+        actions = pageActions,
+        onDismiss = { showWordBookPicker = false },
+      )
     }
   }
 }
 
 @Composable
-private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportClick: () -> Unit) {
+private fun DictionaryPage(
+  state: MainUiState,
+  actions: MainActions,
+  onImportClick: () -> Unit,
+  onOpenWordBookPicker: () -> Unit,
+) {
   val focusManager = LocalFocusManager.current
+  val selectedBook = state.wordBooks.firstOrNull { it.id == state.wordBookId }
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, top = 26.dp, bottom = 120.dp),
@@ -350,7 +390,9 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
   ) {
     item {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(Icons.Rounded.Sort, contentDescription = uiText("词典", "Dictionary"), tint = Blue, modifier = Modifier.size(34.dp))
+        IconButton(onClick = onOpenWordBookPicker) {
+          Icon(Icons.Rounded.Book, contentDescription = uiText("选择词书", "Choose word book"), tint = Blue, modifier = Modifier.size(31.dp))
+        }
         SearchField(
           value = state.dictionaryQuery,
           onValueChange = actions.onDictionaryQuery,
@@ -376,6 +418,27 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
         IconButton(onClick = actions.onCamera) {
           Icon(Icons.Rounded.CameraAlt, contentDescription = uiText("拍照查词", "Photo lookup"), tint = Blue, modifier = Modifier.size(30.dp))
         }
+      }
+    }
+    item {
+      Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(SurfaceA).clickable(onClick = onOpenWordBookPicker).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(Modifier.weight(1f)) {
+          Text(
+            selectedBook?.let { wordBookName(it) } ?: uiText("ECDICT 核心词库", "ECDICT core"),
+            color = TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            "${wordBookCountLabel(selectedBook?.wordCount ?: 0)} · ${uiText("点击切换", "tap to switch")}",
+            color = TextSecondary,
+            fontSize = 14.sp,
+          )
+        }
+        Text("›", color = Blue, fontSize = 28.sp)
       }
     }
     if (state.dictionaryQuery.isBlank()) {
@@ -463,6 +526,43 @@ private fun DictionaryPage(state: MainUiState, actions: MainActions, onImportCli
       )
     }
   }
+}
+
+@Composable
+private fun WordBookPickerDialog(state: MainUiState, actions: MainActions, onDismiss: () -> Unit) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(uiText("选择词书", "Choose word book")) },
+    text = {
+      LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(state.wordBooks.filter { it.enabled }, key = { it.id }) { book ->
+          val selected = book.id == state.wordBookId
+          Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).selectable(
+              selected = selected,
+              role = Role.RadioButton,
+              onClick = {
+                actions.onWordBook(book.id)
+                onDismiss()
+              },
+            ).padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(Modifier.weight(1f)) {
+              Text(wordBookName(book), color = TextPrimary, fontSize = 17.sp)
+              Text(wordBookCountLabel(book.wordCount), color = TextSecondary, fontSize = 13.sp)
+            }
+            if (selected) {
+              Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Blue, modifier = Modifier.size(20.dp))
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text(uiText("关闭", "Close")) }
+    },
+  )
 }
 
 @Composable
@@ -693,7 +793,7 @@ private fun NotebookPage(state: MainUiState, actions: MainActions, onImportClick
 }
 
 @Composable
-private fun StudyPage(state: MainUiState, actions: MainActions) {
+private fun StudyPage(state: MainUiState, actions: MainActions, onOpenWordBookPicker: () -> Unit) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 120.dp),
@@ -707,7 +807,7 @@ private fun StudyPage(state: MainUiState, actions: MainActions) {
         }
       }
     }
-    item { StudyPlanCard(state, actions) }
+    item { StudyPlanCard(state, actions, onOpenWordBookPicker) }
     item { Text(uiText("学习进度", "Study progress"), color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold) }
     item {
       DarkPanel {
@@ -734,7 +834,12 @@ private fun StudyPage(state: MainUiState, actions: MainActions) {
 }
 
 @Composable
-private fun MinePage(state: MainUiState, actions: MainActions, onImportClick: () -> Unit) {
+private fun MinePage(
+  state: MainUiState,
+  actions: MainActions,
+  onImportClick: () -> Unit,
+  onOpenWordBookPicker: () -> Unit,
+) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 120.dp),
@@ -761,7 +866,12 @@ private fun MinePage(state: MainUiState, actions: MainActions, onImportClick: ()
         Divider(color = Line)
         MenuLine(Icons.Rounded.Add, uiText("导入示例词库", "Import sample dictionary"), uiText("无需准备文件，马上验证查词和学习", "Try search and study without preparing a file"), actions.onImportSample)
         Divider(color = Line)
-        MenuLine(Icons.Rounded.Description, uiText("词库来源", "Dictionary source"), uiText("内置词库兼容 ECDICT 字段", "Bundled dictionary using ECDICT-compatible fields")) { actions.onSelectTab(AppTab.Dictionary) }
+        MenuLine(
+          Icons.Rounded.Description,
+          uiText("当前词书", "Current word book"),
+          state.wordBooks.firstOrNull { it.id == state.wordBookId }?.let { wordBookName(it) }
+            ?: uiText("ECDICT 核心词库", "ECDICT core"),
+        ) { onOpenWordBookPicker() }
         Divider(color = Line)
         MenuLine(Icons.Rounded.Tune, uiText("学习设置", "Study settings"), uiText("每日新词 ${state.dailyNewGoal}，${studyOrderLabel(state.studyOrderMode)}，间隔复习", "${state.dailyNewGoal} new words, ${studyOrderLabel(state.studyOrderMode)}, spaced review")) {
           actions.onSelectTab(AppTab.Study)
@@ -1049,7 +1159,7 @@ private fun NotebookRow(word: WordWithStudy, actions: MainActions) {
 }
 
 @Composable
-private fun StudyPlanCard(state: MainUiState, actions: MainActions) {
+private fun StudyPlanCard(state: MainUiState, actions: MainActions, onOpenWordBookPicker: () -> Unit) {
   Card(
     colors = CardDefaults.cardColors(containerColor = SurfaceA),
     shape = RoundedCornerShape(8.dp),
@@ -1068,13 +1178,32 @@ private fun StudyPlanCard(state: MainUiState, actions: MainActions) {
           Modifier.width(120.dp).height(66.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF101010)),
           contentAlignment = Alignment.Center,
         ) {
-          Text(uiText("四级词汇\n${studyOrderLabel(state.studyOrderMode)}", "CET-4\n${studyOrderLabel(state.studyOrderMode)}"), color = TextPrimary, fontSize = 15.sp, lineHeight = 20.sp)
+          Text(
+            state.wordBooks.firstOrNull { it.id == state.wordBookId }?.let { wordBookName(it) }
+              ?: uiText("ECDICT 核心", "ECDICT core"),
+            color = TextPrimary,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(uiText("四级词汇 · ${studyOrderLabel(state.studyOrderMode)}", "CET-4 · ${studyOrderLabel(state.studyOrderMode)}"), color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text(uiText("导入示例", "Import sample"), color = Blue, fontSize = 16.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { actions.onImportSample() }.padding(4.dp))
+            Text(
+              state.wordBooks.firstOrNull { it.id == state.wordBookId }?.let { wordBookName(it) }
+                ?: uiText("ECDICT 核心词库", "ECDICT core"),
+              color = TextPrimary,
+              fontSize = 23.sp,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.weight(1f),
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onOpenWordBookPicker) {
+              Text(uiText("切换词书", "Change"), color = Blue, fontSize = 16.sp)
+            }
           }
           Spacer(Modifier.height(16.dp))
           LinearProgressIndicator(
@@ -1305,6 +1434,18 @@ private fun studyPanelLabel(panel: StudyPanel): String =
   }
 
 @Composable
+private fun wordBookName(book: WordBook): String =
+  if (LocalAppLanguage.current == AppLanguage.ENGLISH) book.nameEn else book.nameZh
+
+@Composable
+private fun wordBookCountLabel(count: Int): String =
+  if (LocalAppLanguage.current == AppLanguage.ENGLISH) {
+    "$count ${if (count == 1) "entry" else "entries"}"
+  } else {
+    "$count 个词条"
+  }
+
+@Composable
 private fun uiText(chinese: String, english: String): String =
   localized(LocalAppLanguage.current, chinese, english)
 
@@ -1447,6 +1588,7 @@ private fun previewActions() =
     onToggleNotebookSort = {},
     onStudyPanel = {},
     onStudyOrderMode = {},
+    onWordBook = {},
     onAppLanguage = {},
     onStartStudy = {},
     onChangeDailyGoal = {},

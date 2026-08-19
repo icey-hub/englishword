@@ -29,6 +29,7 @@ class EnglishSettingsStoreTest {
   fun settingsPersistAcrossStoreInstances() {
     val first = EnglishSettingsStore(preferences)
     first.setAppLanguage(AppLanguage.ENGLISH)
+    first.setWordBookId("ecdict.gre")
     first.setDailyNewGoal(120)
     first.setStudyOrderMode(StudyOrderMode.RANDOM)
     first.setTranslationSource(TranslationLanguage.SIMPLIFIED_CHINESE)
@@ -36,6 +37,7 @@ class EnglishSettingsStoreTest {
     val restored = EnglishSettingsStore(preferences).current
 
     assertEquals(AppLanguage.ENGLISH, restored.appLanguage)
+    assertEquals("ecdict.gre", restored.wordBookId)
     assertEquals(120, restored.dailyNewGoal)
     assertEquals(StudyOrderMode.RANDOM, restored.studyOrderMode)
     assertEquals(TranslationLanguage.SIMPLIFIED_CHINESE, restored.translationSource)

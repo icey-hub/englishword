@@ -48,15 +48,92 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
         )
       """.trimIndent(),
     )
+    createWordBookSchema(db)
+    seedBuiltinWordBooks(db)
     createIndexes(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-    if (oldVersion < 2) createIndexes(db)
+    if (oldVersion < 3) {
+      createWordBookSchema(db)
+      seedBuiltinWordBooks(db)
+      rebuildBuiltinLinks(db)
+    }
+    if (oldVersion < 3) createIndexes(db)
+  }
+
+  private fun createWordBookSchema(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+        CREATE TABLE IF NOT EXISTS word_books (
+          id TEXT PRIMARY KEY NOT NULL,
+          nameZh TEXT NOT NULL,
+          nameEn TEXT NOT NULL,
+          descriptionZh TEXT NOT NULL DEFAULT '',
+          descriptionEn TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'builtin',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          isBuiltin INTEGER NOT NULL DEFAULT 1,
+          createdAt INTEGER NOT NULL,
+          updatedAt INTEGER NOT NULL
+        )
+      """.trimIndent(),
+    )
+    db.execSQL(
+      """
+        CREATE TABLE IF NOT EXISTS word_book_words (
+          bookId TEXT NOT NULL,
+          word TEXT NOT NULL,
+          PRIMARY KEY (bookId, word)
+        )
+      """.trimIndent(),
+    )
+  }
+
+  private fun seedBuiltinWordBooks(db: SQLiteDatabase) {
+    val now = System.currentTimeMillis()
+    WordBookCatalog.builtins.forEach { book ->
+      db.insertWithOnConflict(
+        "word_books",
+        null,
+        book.toValues(now),
+        SQLiteDatabase.CONFLICT_IGNORE,
+      )
+    }
+  }
+
+  private fun rebuildBuiltinLinks(db: SQLiteDatabase) {
+    db.delete("word_book_words", null, null)
+    db.rawQuery("SELECT word, tag, source FROM words", null).use { cursor ->
+      while (cursor.moveToNext()) {
+        val entry =
+          WordEntry(
+            word = cursor.getString(0),
+            translation = "",
+            tag = cursor.getString(1),
+            source = cursor.getString(2),
+          )
+        WordBookCatalog.bookIdsFor(entry).forEach { bookId ->
+          db.insertWithOnConflict(
+            "word_book_words",
+            null,
+            ContentValues().apply {
+              put("bookId", bookId)
+              put("word", entry.word)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE,
+          )
+        }
+      }
+    }
   }
 
   private fun createIndexes(db: SQLiteDatabase) {
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_words_word ON words(word)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_words_translation ON words(translation)")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_words_tag ON words(tag)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_word_book_words_book ON word_book_words(bookId)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS index_word_book_words_word ON word_book_words(word)")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_study_status_review ON study_records(status, reviewDate)")
     db.execSQL("CREATE INDEX IF NOT EXISTS index_history_timestamp ON search_history(timestamp DESC)")
   }
@@ -67,12 +144,121 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     }
   }
 
-  fun upsertWords(words: List<WordEntry>) {
+  fun upsertWords(words: List<WordEntry>, bookId: String? = null) {
+    if (bookId != null && bookId !in WordBookCatalog.builtins.map { it.id }) {
+      // Custom import books are created by the repository before the batch is written.
+      check(wordBookExists(bookId)) { "Unknown word book: $bookId" }
+    }
     writableDatabase.transaction {
-      words.forEach { word ->
-        insertWithOnConflict("words", null, word.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
+      upsertWordsInTransaction(words, bookId)
+    }
+    notifyChange()
+  }
+
+  fun syncBundledWords(words: List<WordEntry>) {
+    writableDatabase.transaction {
+      delete("word_book_words", "bookId = ? OR bookId LIKE ?", arrayOf(WordBookCatalog.CORE_ID, "ecdict.%"))
+      upsertWordsInTransaction(words, null)
+    }
+    notifyChange()
+  }
+
+  private fun SQLiteDatabase.upsertWordsInTransaction(words: List<WordEntry>, bookId: String?) {
+    val hasExistingRows = scalarInt("SELECT COUNT(*) FROM words") > 0
+    words.forEach { word ->
+      val merged = if (hasExistingRows) mergeWord(word) else word
+      insertWithOnConflict("words", null, merged.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
+      (WordBookCatalog.bookIdsFor(word) + listOfNotNull(bookId)).forEach { targetBookId ->
+        insertWithOnConflict(
+          "word_book_words",
+          null,
+          ContentValues().apply {
+            put("bookId", targetBookId)
+            put("word", word.word)
+          },
+          SQLiteDatabase.CONFLICT_IGNORE,
+        )
       }
     }
+  }
+
+  private fun SQLiteDatabase.mergeWord(incoming: WordEntry): WordEntry {
+    rawQuery(
+      "SELECT translation, phonetic, definition, pos, tag, example, source FROM words WHERE word = ?",
+      arrayOf(incoming.word),
+    ).use { cursor ->
+      if (!cursor.moveToFirst()) return incoming
+      val existingSource = cursor.getString(6)
+      val officialSource = existingSource == "curated" || existingSource == "ecdict" || existingSource == "builtin"
+      return incoming.copy(
+        translation = incoming.translation.ifBlank { cursor.getString(0) },
+        phonetic = incoming.phonetic.ifBlank { cursor.getString(1) },
+        definition = incoming.definition.ifBlank { cursor.getString(2) },
+        pos = incoming.pos.ifBlank { cursor.getString(3) },
+        tag = if (incoming.source == "import" && officialSource) cursor.getString(4) else incoming.tag.ifBlank { cursor.getString(4) },
+        example = incoming.example.ifBlank { cursor.getString(5) },
+        source = if (existingSource == "curated" || (incoming.source == "import" && officialSource)) existingSource else incoming.source,
+      )
+    }
+  }
+
+  fun ensureWordBook(book: WordBook) {
+    val now = System.currentTimeMillis()
+    writableDatabase.insertWithOnConflict("word_books", null, book.toValues(now), SQLiteDatabase.CONFLICT_REPLACE)
+    notifyChange()
+  }
+
+  fun wordBookExists(bookId: String): Boolean =
+    readableDatabase.scalarInt("SELECT COUNT(*) FROM word_books WHERE id = ?", arrayOf(bookId)) > 0
+
+  fun wordBooks(): List<WordBook> =
+    readableDatabase
+      .rawQuery(
+        """
+          SELECT word_books.id, word_books.nameZh, word_books.nameEn,
+                 word_books.descriptionZh, word_books.descriptionEn,
+                 COUNT(word_book_words.word), word_books.enabled, word_books.isBuiltin
+          FROM word_books
+          LEFT JOIN word_book_words ON word_books.id = word_book_words.bookId
+          GROUP BY word_books.id
+          ORDER BY CASE word_books.id
+                     WHEN 'all' THEN 0
+                     WHEN 'ecdict.core' THEN 1
+                     WHEN 'ecdict.zk' THEN 2
+                     WHEN 'ecdict.gk' THEN 3
+                     WHEN 'ecdict.cet4' THEN 4
+                     WHEN 'ecdict.cet6' THEN 5
+                     WHEN 'ecdict.ky' THEN 6
+                     WHEN 'ecdict.toefl' THEN 7
+                     WHEN 'ecdict.ielts' THEN 8
+                     WHEN 'ecdict.gre' THEN 9
+                     ELSE 10
+                   END,
+                   word_books.nameZh COLLATE NOCASE
+        """.trimIndent(),
+        null,
+      )
+      .use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) {
+            add(
+              WordBook(
+                id = cursor.getString(0),
+                nameZh = cursor.getString(1),
+                nameEn = cursor.getString(2),
+                descriptionZh = cursor.getString(3),
+                descriptionEn = cursor.getString(4),
+                wordCount = cursor.getInt(5),
+                enabled = cursor.getInt(6) != 0,
+                isBuiltin = cursor.getInt(7) != 0,
+              ),
+            )
+          }
+        }
+      }
+
+  fun setWordBookEnabled(bookId: String, enabled: Boolean) {
+    writableDatabase.update("word_books", ContentValues().apply { put("enabled", if (enabled) 1 else 0) }, "id = ?", arrayOf(bookId))
     notifyChange()
   }
 
@@ -91,17 +277,25 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     notifyChange()
   }
 
-  fun countWords(): Int = readableDatabase.scalarInt("SELECT COUNT(*) FROM words")
+  fun countWords(bookId: String = WordBookCatalog.ALL_ID): Int =
+    readableDatabase.scalarInt("SELECT COUNT(*) FROM word_book_words WHERE bookId = ?", arrayOf(bookId))
 
-  fun countByStatus(status: StudyStatus): Int =
-    readableDatabase.scalarInt("SELECT COUNT(*) FROM study_records WHERE status = ?", arrayOf(status.name))
-
-  fun countTracked(): Int = readableDatabase.scalarInt("SELECT COUNT(*) FROM study_records")
-
-  fun countDue(date: String): Int =
+  fun countByStatus(status: StudyStatus, bookId: String = WordBookCatalog.ALL_ID): Int =
     readableDatabase.scalarInt(
-      "SELECT COUNT(*) FROM study_records WHERE reviewDate <= ? AND status != ?",
-      arrayOf(date, StudyStatus.IGNORED.name),
+      "SELECT COUNT(*) FROM study_records JOIN word_book_words ON study_records.word = word_book_words.word WHERE study_records.status = ? AND word_book_words.bookId = ?",
+      arrayOf(status.name, bookId),
+    )
+
+  fun countTracked(bookId: String = WordBookCatalog.ALL_ID): Int =
+    readableDatabase.scalarInt(
+      "SELECT COUNT(*) FROM study_records JOIN word_book_words ON study_records.word = word_book_words.word WHERE word_book_words.bookId = ?",
+      arrayOf(bookId),
+    )
+
+  fun countDue(date: String, bookId: String = WordBookCatalog.ALL_ID): Int =
+    readableDatabase.scalarInt(
+      "SELECT COUNT(*) FROM study_records JOIN word_book_words ON study_records.word = word_book_words.word WHERE reviewDate <= ? AND status != ? AND word_book_words.bookId = ?",
+      arrayOf(date, StudyStatus.IGNORED.name, bookId),
     )
 
   fun exactWord(word: String): WordWithStudy? =
@@ -109,19 +303,27 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       .rawQuery(SELECT_WORD_JOIN + " WHERE words.word = ?", arrayOf(word))
       .use { cursor -> if (cursor.moveToFirst()) cursor.toWordWithStudy() else null }
 
-  fun search(query: String, plain: String, prefix: String, limit: Int): List<WordWithStudy> =
+  fun search(query: String, plain: String, prefix: String, limit: Int, bookId: String = WordBookCatalog.ALL_ID): List<WordWithStudy> =
     readableDatabase
       .rawQuery(
-        SELECT_WORD_JOIN +
+        SELECT_WORD_JOIN_FOR_BOOK +
           """
-            WHERE words.word LIKE ? OR words.translation LIKE ? OR words.definition LIKE ?
+            WHERE words.word LIKE ? ESCAPE '\' OR words.translation LIKE ? ESCAPE '\' OR words.definition LIKE ? ESCAPE '\'
             ORDER BY
-              CASE WHEN words.word = ? THEN 0 WHEN words.word LIKE ? THEN 1 ELSE 2 END,
+              CASE
+                WHEN words.word = ? THEN 0
+                WHEN words.translation = ? THEN 1
+                WHEN words.word LIKE ? ESCAPE '\' THEN 2
+                WHEN words.word LIKE ? ESCAPE '\' THEN 3
+                WHEN words.translation LIKE ? ESCAPE '\' THEN 4
+                WHEN words.definition LIKE ? ESCAPE '\' THEN 5
+                ELSE 6
+              END,
               length(words.word),
               words.word
             LIMIT ?
           """.trimIndent(),
-        arrayOf(query, query, query, plain, prefix, limit.toString()),
+        arrayOf(bookId, query, query, query, plain, plain, prefix, query, query, query, limit.toString()),
       )
       .useWords()
 
@@ -130,7 +332,7 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       if (filter.isBlank()) {
         "WHERE study_records.status != ?"
       } else {
-        "WHERE study_records.status != ? AND (words.word LIKE ? OR words.translation LIKE ? OR words.definition LIKE ?)"
+        "WHERE study_records.status != ? AND (words.word LIKE ? ESCAPE '\' OR words.translation LIKE ? ESCAPE '\' OR words.definition LIKE ? ESCAPE '\')"
       }
     val args =
       if (filter.isBlank()) arrayOf(StudyStatus.IGNORED.name) else arrayOf(StudyStatus.IGNORED.name, filter, filter, filter)
@@ -146,39 +348,35 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       .useWords()
   }
 
-  fun nextNewWords(limit: Int, orderMode: StudyOrderMode): List<WordWithStudy> {
+  fun nextNewWords(limit: Int, orderMode: StudyOrderMode, bookId: String = WordBookCatalog.ALL_ID): List<WordWithStudy> {
     val orderBy =
       when (orderMode) {
-        StudyOrderMode.SEQUENTIAL ->
-          """
-            CASE WHEN words.tag LIKE '%cet4%' THEN 0 WHEN words.tag LIKE '%cet6%' THEN 1 ELSE 2 END,
-            words.word
-          """.trimIndent()
+        StudyOrderMode.SEQUENTIAL -> "words.word ASC"
         StudyOrderMode.RANDOM -> "RANDOM()"
       }
     return readableDatabase
       .rawQuery(
-        SELECT_WORD_JOIN +
+        SELECT_WORD_JOIN_FOR_BOOK +
           """
             WHERE study_records.word IS NULL
             ORDER BY $orderBy
             LIMIT ?
           """.trimIndent(),
-        arrayOf(limit.toString()),
+        arrayOf(bookId, limit.toString()),
       )
       .useWords()
   }
 
-  fun dueWords(date: String, limit: Int): List<WordWithStudy> =
+  fun dueWords(date: String, limit: Int, bookId: String = WordBookCatalog.ALL_ID): List<WordWithStudy> =
     readableDatabase
       .rawQuery(
-        SELECT_WORD_JOIN +
+        SELECT_WORD_JOIN_FOR_BOOK +
           """
             WHERE study_records.reviewDate <= ? AND study_records.status != ?
             ORDER BY study_records.reviewDate ASC, study_records.updatedAt ASC
             LIMIT ?
           """.trimIndent(),
-        arrayOf(date, StudyStatus.IGNORED.name, limit.toString()),
+        arrayOf(bookId, date, StudyStatus.IGNORED.name, limit.toString()),
       )
       .useWords()
 
@@ -205,6 +403,20 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       put("tag", tag)
       put("example", example)
       put("source", source)
+    }
+
+  private fun WordBook.toValues(now: Long) =
+    ContentValues().apply {
+      put("id", id)
+      put("nameZh", nameZh)
+      put("nameEn", nameEn)
+      put("descriptionZh", descriptionZh)
+      put("descriptionEn", descriptionEn)
+      put("source", if (isBuiltin) "builtin" else "import")
+      put("enabled", if (enabled) 1 else 0)
+      put("isBuiltin", if (isBuiltin) 1 else 0)
+      put("createdAt", now)
+      put("updatedAt", now)
     }
 
   private fun StudyRecord.toValues() =
@@ -275,12 +487,20 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
   }
 
   companion object {
-    private const val DATABASE_VERSION = 2
+    private const val DATABASE_VERSION = 3
     private const val SELECT_WORD_JOIN =
       """
         SELECT words.word, words.translation, words.phonetic, words.definition, words.pos, words.tag, words.example, words.source,
                study_records.status, study_records.stage, study_records.reviewDate, study_records.addedAt
         FROM words
+        LEFT JOIN study_records ON words.word = study_records.word
+      """
+    private const val SELECT_WORD_JOIN_FOR_BOOK =
+      """
+        SELECT words.word, words.translation, words.phonetic, words.definition, words.pos, words.tag, words.example, words.source,
+               study_records.status, study_records.stage, study_records.reviewDate, study_records.addedAt
+        FROM words
+        INNER JOIN word_book_words ON words.word = word_book_words.word AND word_book_words.bookId = ?
         LEFT JOIN study_records ON words.word = study_records.word
       """
 

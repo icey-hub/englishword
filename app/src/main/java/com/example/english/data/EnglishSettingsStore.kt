@@ -19,6 +19,8 @@ class EnglishSettingsStore internal constructor(private val preferences: SharedP
 
   fun setAppLanguage(language: AppLanguage) = update { copy(appLanguage = language) }
 
+  fun setWordBookId(bookId: String) = update { copy(wordBookId = bookId.trim().ifBlank { WordBookCatalog.CORE_ID }) }
+
   fun setDailyNewGoal(goal: Int) = update { copy(dailyNewGoal = goal) }
 
   fun setStudyOrderMode(mode: StudyOrderMode) = update { copy(studyOrderMode = mode) }
@@ -36,6 +38,7 @@ class EnglishSettingsStore internal constructor(private val preferences: SharedP
     val updated = current.transform().normalized()
     preferences.edit()
       .putString(KEY_APP_LANGUAGE, updated.appLanguage.name)
+      .putString(KEY_WORD_BOOK_ID, updated.wordBookId)
       .putInt(KEY_DAILY_NEW_GOAL, updated.dailyNewGoal)
       .putString(KEY_STUDY_ORDER_MODE, updated.studyOrderMode.name)
       .putString(KEY_TRANSLATION_SOURCE, updated.translationSource.name)
@@ -47,6 +50,7 @@ class EnglishSettingsStore internal constructor(private val preferences: SharedP
   private fun readSettings(): AppSettings =
     AppSettings(
       appLanguage = preferences.enumValue(KEY_APP_LANGUAGE, AppLanguage.SIMPLIFIED_CHINESE),
+      wordBookId = preferences.getString(KEY_WORD_BOOK_ID, WordBookCatalog.CORE_ID).orEmpty().ifBlank { WordBookCatalog.CORE_ID },
       dailyNewGoal = preferences.getInt(KEY_DAILY_NEW_GOAL, 90),
       studyOrderMode = preferences.enumValue(KEY_STUDY_ORDER_MODE, StudyOrderMode.SEQUENTIAL),
       translationSource = preferences.enumValue(KEY_TRANSLATION_SOURCE, TranslationLanguage.ENGLISH),
@@ -59,6 +63,7 @@ class EnglishSettingsStore internal constructor(private val preferences: SharedP
   companion object {
     private const val PREFERENCES_NAME = "english_settings"
     private const val KEY_APP_LANGUAGE = "app_language"
+    private const val KEY_WORD_BOOK_ID = "word_book_id"
     private const val KEY_DAILY_NEW_GOAL = "daily_new_goal"
     private const val KEY_STUDY_ORDER_MODE = "study_order_mode"
     private const val KEY_TRANSLATION_SOURCE = "translation_source"

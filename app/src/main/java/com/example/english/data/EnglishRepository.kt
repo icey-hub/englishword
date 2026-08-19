@@ -8,35 +8,51 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 
 class EnglishRepository(private val store: EnglishStore) {
-  suspend fun initialize(assetDictionary: String? = null) =
+  suspend fun initialize(
+    assetDictionary: String? = null,
+    assetDictionaryLoader: (() -> String?)? = null,
+  ) =
     withContext(Dispatchers.IO) {
-      store.seedIfEmpty(BuiltinWords.words)
-      if (store.countWords() < bundledDictionaryMinWords && !assetDictionary.isNullOrBlank()) {
-        val (words, _) = WordImporter.parse("ecdict_core.csv", assetDictionary)
-        if (words.isNotEmpty()) store.upsertWords(words)
+      if (store.countWords(WordBookCatalog.CORE_ID) < bundledDictionaryExpectedWords) {
+        val content = assetDictionary ?: assetDictionaryLoader?.invoke()
+        if (!content.isNullOrBlank()) {
+          val (words, _) = WordImporter.parse("ecdict_core.csv", content, source = "ecdict")
+          if (words.size == bundledDictionaryExpectedWords) {
+            store.syncBundledWords(enrichBundledWords(words))
+          }
+        }
       }
+      store.seedIfEmpty(BuiltinWords.words)
     }
 
-  fun search(query: String): Flow<List<WordWithStudy>> {
+  fun wordBooks(): Flow<List<WordBook>> =
+    store.changes.onStart { emit(store.changes.value) }.map { store.wordBooks() }.flowOn(Dispatchers.IO)
+
+  suspend fun wordBooksOnce(): List<WordBook> = withContext(Dispatchers.IO) { store.wordBooks() }
+
+  fun search(query: String, bookId: String = WordBookCatalog.ALL_ID): Flow<List<WordWithStudy>> {
     val cleaned = query.trim().lowercase()
-    val pattern = if (cleaned.isBlank()) "%" else "%$cleaned%"
-    val prefix = "$cleaned%"
+    val escaped = escapeLike(cleaned)
+    val pattern = if (escaped.isBlank()) "%" else "%$escaped%"
+    val prefix = "$escaped%"
     return store.changes.onStart { emit(store.changes.value) }.map {
-      store.search(pattern, cleaned, prefix, 30)
+      store.search(pattern, cleaned, prefix, 30, bookId)
     }.flowOn(Dispatchers.IO)
   }
 
-  suspend fun searchOnce(query: String, limit: Int = 30): List<WordWithStudy> =
+  suspend fun searchOnce(query: String, limit: Int = 30, bookId: String = WordBookCatalog.ALL_ID): List<WordWithStudy> =
     withContext(Dispatchers.IO) {
       val cleaned = query.trim().lowercase()
-      val pattern = if (cleaned.isBlank()) "%" else "%$cleaned%"
-      val prefix = "$cleaned%"
-      store.search(pattern, cleaned, prefix, limit)
+      val escaped = escapeLike(cleaned)
+      val pattern = if (escaped.isBlank()) "%" else "%$escaped%"
+      val prefix = "$escaped%"
+      store.search(pattern, cleaned, prefix, limit, bookId)
     }
 
   fun notebook(filter: String, newestFirst: Boolean): Flow<List<WordWithStudy>> {
     val cleaned = filter.trim().lowercase()
-    val pattern = if (cleaned.isBlank()) "" else "%$cleaned%"
+    val escaped = escapeLike(cleaned)
+    val pattern = if (escaped.isBlank()) "" else "%$escaped%"
     return store.changes.onStart { emit(store.changes.value) }.map {
       store.notebook(pattern, newestFirst)
     }.flowOn(Dispatchers.IO)
@@ -47,15 +63,15 @@ class EnglishRepository(private val store: EnglishStore) {
       store.history(12)
     }.flowOn(Dispatchers.IO)
 
-  fun stats(): Flow<StudyStats> =
+  fun stats(bookId: String = WordBookCatalog.ALL_ID): Flow<StudyStats> =
     store.changes.onStart { emit(store.changes.value) }.map {
-      val total = store.countWords()
-      val tracked = store.countTracked()
+      val total = store.countWords(bookId)
+      val tracked = store.countTracked(bookId)
       StudyStats(
         todayNew = dailyNewLimit,
-        dueReview = store.countDue(EnglishDates.todayIso()),
-        learning = store.countByStatus(StudyStatus.LEARNING),
-        mastered = store.countByStatus(StudyStatus.MASTERED),
+        dueReview = store.countDue(EnglishDates.todayIso(), bookId),
+        learning = store.countByStatus(StudyStatus.LEARNING, bookId),
+        mastered = store.countByStatus(StudyStatus.MASTERED, bookId),
         total = total,
         unseen = (total - tracked).coerceAtLeast(0),
       )
@@ -89,11 +105,16 @@ class EnglishRepository(private val store: EnglishStore) {
       }
     }
 
-  suspend fun nextStudyQueue(limit: Int = dailyNewLimit, orderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL): List<WordWithStudy> =
+  suspend fun nextStudyQueue(
+    limit: Int = dailyNewLimit,
+    orderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
+    bookId: String = WordBookCatalog.ALL_ID,
+  ): List<WordWithStudy> =
     withContext(Dispatchers.IO) {
-      val due = store.dueWords(EnglishDates.todayIso(), limit)
+      // Reviews are a global commitment: switching the source for new words must not hide due cards.
+      val due = store.dueWords(EnglishDates.todayIso(), limit, WordBookCatalog.ALL_ID)
       val dueQueue = if (orderMode == StudyOrderMode.RANDOM) due.shuffled() else due
-      if (dueQueue.size >= limit) dueQueue else dueQueue + store.nextNewWords(limit - dueQueue.size, orderMode)
+      if (dueQueue.size >= limit) dueQueue else dueQueue + store.nextNewWords(limit - dueQueue.size, orderMode, bookId)
     }
 
   suspend fun grade(word: String, grade: StudyGrade) =
@@ -119,14 +140,18 @@ class EnglishRepository(private val store: EnglishStore) {
       store.upsertStudy(StudyRecord(word = cleaned, status = status, stage = nextStage, reviewDate = nextDate, updatedAt = System.currentTimeMillis()))
     }
 
-  suspend fun importWords(fileName: String?, content: String): ImportReport =
+  suspend fun importWords(fileName: String?, content: String, bookIdOverride: String? = null): ImportReport =
     withContext(Dispatchers.Default) {
       val (words, skippedParser) = WordImporter.parse(fileName, content)
       if (words.isEmpty()) {
         ImportReport(0, skippedParser, "没有找到可导入的词条")
       } else {
-        withContext(Dispatchers.IO) { store.upsertWords(words) }
-        ImportReport(words.size, skippedParser, "已导入 ${words.size} 个单词")
+        val book = WordBookCatalog.customImportBook(fileName, bookIdOverride)
+        withContext(Dispatchers.IO) {
+          store.ensureWordBook(book)
+          store.upsertWords(words, book.id)
+        }
+        ImportReport(words.size, skippedParser, "已导入 ${words.size} 个单词", book.id, book.nameZh)
       }
     }
 
@@ -157,7 +182,8 @@ class EnglishRepository(private val store: EnglishStore) {
         .toList()
     val matches =
       tokens.flatMap { token ->
-        store.search("%$token%", token, "$token%", 2)
+        val escaped = escapeLike(token)
+        store.search("%$escaped%", token, "$escaped%", 2)
           .filter { it.word == token || it.word.startsWith(token) }
           .take(1)
       }.distinctBy { it.word }
@@ -185,7 +211,8 @@ class EnglishRepository(private val store: EnglishStore) {
       }.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(16)
     val matches =
       terms.flatMap { term ->
-        store.search("%$term%", term, "$term%", 12)
+        val escaped = escapeLike(term)
+        store.search("%$escaped%", term, "$escaped%", 12)
           .filter { it.translation.contains(term, ignoreCase = true) }
       }.distinctBy { it.word }.take(12)
 
@@ -205,6 +232,30 @@ class EnglishRepository(private val store: EnglishStore) {
 
   companion object {
     const val dailyNewLimit = 90
-    private const val bundledDictionaryMinWords = 15000
+    private const val bundledDictionaryExpectedWords = 20_000
+  }
+
+  private fun escapeLike(value: String): String =
+    value
+      .replace("\\", "\\\\")
+      .replace("%", "\\%")
+      .replace("_", "\\_")
+
+  private fun enrichBundledWords(words: List<WordEntry>): List<WordEntry> {
+    val curated = BuiltinWords.words.associateBy { it.word }
+    return words.map { entry ->
+      val curatedEntry = curated[entry.word]
+      if (curatedEntry == null) {
+        entry
+      } else {
+        entry.copy(
+          phonetic = entry.phonetic.ifBlank { curatedEntry.phonetic },
+          definition = entry.definition.ifBlank { curatedEntry.definition },
+          pos = entry.pos.ifBlank { curatedEntry.pos },
+          example = entry.example.ifBlank { curatedEntry.example },
+          source = "curated",
+        )
+      }
+    }
   }
 }

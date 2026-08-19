@@ -37,6 +37,7 @@ enum class TranslationLanguage(val languageTag: String) {
 
 data class AppSettings(
   val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
+  val wordBookId: String = WordBookCatalog.CORE_ID,
   val dailyNewGoal: Int = 90,
   val studyOrderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
   val translationSource: TranslationLanguage = TranslationLanguage.ENGLISH,
@@ -65,6 +66,17 @@ data class WordEntry(
   val tag: String = "",
   val example: String = "",
   val source: String = "builtin",
+)
+
+data class WordBook(
+  val id: String,
+  val nameZh: String,
+  val nameEn: String,
+  val descriptionZh: String = "",
+  val descriptionEn: String = "",
+  val wordCount: Int = 0,
+  val enabled: Boolean = true,
+  val isBuiltin: Boolean = true,
 )
 
 data class StudyRecord(
@@ -115,4 +127,6 @@ data class ImportReport(
   val imported: Int,
   val skipped: Int,
   val message: String,
+  val bookId: String? = null,
+  val bookName: String? = null,
 )

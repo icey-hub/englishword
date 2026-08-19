@@ -11,35 +11,50 @@ import kotlinx.serialization.json.jsonPrimitive
 object WordImporter {
   private val json = Json { ignoreUnknownKeys = true }
 
-  fun parse(fileName: String?, content: String): Pair<List<WordEntry>, Int> {
-    val trimmed = content.trim()
+  private data class ParsedWords(
+    val words: List<WordEntry>,
+    val skipped: Int = 0,
+  )
+
+  fun parse(fileName: String?, content: String, source: String = "import"): Pair<List<WordEntry>, Int> {
+    val trimmed = content.trim().removePrefix("\uFEFF")
     if (trimmed.isBlank()) return emptyList<WordEntry>() to 0
     val lower = fileName.orEmpty().lowercase()
-    val words =
-      when {
-        lower.endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{") -> parseJson(trimmed)
-        lower.endsWith(".txt") -> parseTxt(trimmed)
-        else -> parseCsv(trimmed)
-      }
+    val parsed =
+      runCatching {
+        when {
+          lower.endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{") -> parseJson(trimmed)
+          lower.endsWith(".txt") -> parseTxt(trimmed)
+          else -> parseCsv(trimmed)
+        }
+      }.getOrElse { return emptyList<WordEntry>() to 1 }
     val unique = linkedMapOf<String, WordEntry>()
-    var skipped = 0
-    words.forEach { word ->
-      val normalized = word.word.trim().lowercase()
-      if (normalized.isBlank() || word.translation.isBlank()) {
+    var skipped = parsed.skipped
+    parsed.words.forEach { word ->
+      val cleaned = word.cleaned()
+      val normalized = cleaned.word.trim().lowercase()
+      if (normalized.isBlank() || cleaned.translation.isBlank()) {
+        skipped += 1
+      } else if (unique.containsKey(normalized)) {
         skipped += 1
       } else {
-        unique[normalized] = word.copy(word = normalized, source = "import")
+        unique[normalized] = cleaned.copy(word = normalized, source = source)
       }
     }
     return unique.values.toList() to skipped
   }
 
-  private fun parseJson(content: String): List<WordEntry> {
+  private fun parseJson(content: String): ParsedWords {
     val root = json.parseToJsonElement(content)
     val items = if (root is JsonArray) root.jsonArray else JsonArray(listOf(root))
-    return buildList {
+    var skipped = 0
+    val words = buildList {
       items.forEach { element ->
-        val item = element as? JsonObject ?: return@forEach
+        val item = element as? JsonObject
+        if (item == null) {
+          skipped += 1
+          return@forEach
+        }
         add(
           WordEntry(
             word = item.first("word", "name", "key"),
@@ -53,12 +68,13 @@ object WordImporter {
         )
       }
     }
+    return ParsedWords(words, skipped)
   }
 
-  private fun parseTxt(content: String): List<WordEntry> =
-    content
-      .lineSequence()
-      .mapNotNull { raw ->
+  private fun parseTxt(content: String): ParsedWords {
+    var skipped = 0
+    val words =
+      content.lineSequence().mapNotNull { raw ->
         val line = raw.trim()
         if (line.isBlank() || line.startsWith("#")) return@mapNotNull null
         val parts =
@@ -68,14 +84,21 @@ object WordImporter {
             line.contains(",") -> line.split(",", limit = 2)
             else -> line.split(Regex("\\s+"), limit = 2)
           }
-        if (parts.size < 2) null else WordEntry(word = parts[0], translation = parts[1])
+        if (parts.size < 2) {
+          skipped += 1
+          null
+        } else {
+          WordEntry(word = parts[0], translation = parts[1])
+        }
       }
       .toList()
+    return ParsedWords(words, skipped)
+  }
 
-  private fun parseCsv(content: String): List<WordEntry> {
+  private fun parseCsv(content: String): ParsedWords {
     val rows = readCsvRows(content).filter { row -> row.any { it.isNotBlank() } }
-    if (rows.isEmpty()) return emptyList()
-    val header = rows.first().map { it.trim().lowercase() }
+    if (rows.isEmpty()) return ParsedWords(emptyList())
+    val header = rows.first().map { it.trim().removePrefix("\uFEFF").lowercase() }
     val hasHeader = header.any { it in setOf("word", "translation", "trans", "definition", "phonetic") }
     val dataRows = if (hasHeader) rows.drop(1) else rows
     fun indexOf(vararg names: String): Int? {
@@ -93,17 +116,19 @@ object WordImporter {
     val tagIndex = if (hasHeader) indexOf("tag", "tags", "book") else null
     val exampleIndex = if (hasHeader) indexOf("example", "sentence") else null
 
-    return dataRows.map { columns ->
-      WordEntry(
-        word = columns.valueAt(wordIndex),
-        translation = columns.valueAt(transIndex),
-        phonetic = columns.valueAt(phoneticIndex),
-        definition = columns.valueAt(definitionIndex),
-        pos = columns.valueAt(posIndex),
-        tag = columns.valueAt(tagIndex),
-        example = columns.valueAt(exampleIndex),
-      )
-    }
+    return ParsedWords(
+      dataRows.map { columns ->
+        WordEntry(
+          word = columns.valueAt(wordIndex),
+          translation = columns.valueAt(transIndex),
+          phonetic = columns.valueAt(phoneticIndex),
+          definition = columns.valueAt(definitionIndex),
+          pos = columns.valueAt(posIndex),
+          tag = columns.valueAt(tagIndex),
+          example = columns.valueAt(exampleIndex),
+        )
+      },
+    )
   }
 
   private fun readCsvRows(content: String): List<List<String>> {
@@ -136,6 +161,7 @@ object WordImporter {
       index += 1
     }
     fields += current.toString().trim()
+    require(!quoted) { "Unclosed quoted CSV field" }
     if (fields.any { it.isNotBlank() }) rows += fields.toList()
     return rows
   }
@@ -175,4 +201,27 @@ object WordImporter {
 
   private fun List<String>.valueAt(index: Int?): String =
     if (index != null && index in indices) get(index).trim() else ""
+
+  private fun WordEntry.cleaned(): WordEntry =
+    copy(
+      word = cleanField(word),
+      translation = cleanField(translation),
+      phonetic = cleanField(phonetic),
+      definition = cleanField(definition),
+      pos = cleanField(pos),
+      tag = tag
+        .split(';', ',', '|', ' ', '\t', '\n')
+        .map { it.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString(";"),
+      example = cleanField(example),
+    )
+
+  private fun cleanField(value: String): String =
+    value
+      .replace(Regex("<[^>]+>"), "")
+      .replace('\uFFFD', ' ')
+      .replace(Regex("[\\t\\r\\n ]+"), " ")
+      .trim()
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,7 +40,7 @@ class EnglishStoreMigrationTest {
     val upgraded = EnglishStore(context, databaseName)
     val db = upgraded.writableDatabase
 
-    assertEquals(2, db.version)
+    assertEquals(3, db.version)
     assertEquals(1, db.count("words"))
     assertEquals(1, db.count("study_records"))
     assertEquals(1, db.count("search_history"))
@@ -51,6 +52,54 @@ class EnglishStoreMigrationTest {
     assertTrue("index_words_tag" in indexes)
     assertTrue("index_study_status_review" in indexes)
     assertTrue("index_history_timestamp" in indexes)
+    upgraded.close()
+  }
+
+  @Test
+  fun upgradeFromV2_keepsLegacyImportsOutOfOfficialBooksUntilBundledSync() = runBlocking {
+    context.deleteDatabase(databaseName)
+    databaseFile.parentFile?.mkdirs()
+    val v2 = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(databaseFile, null)
+    v2.execSQL("CREATE TABLE words (word TEXT PRIMARY KEY NOT NULL, translation TEXT NOT NULL, phonetic TEXT NOT NULL DEFAULT '', definition TEXT NOT NULL DEFAULT '', pos TEXT NOT NULL DEFAULT '', tag TEXT NOT NULL DEFAULT '', example TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'builtin')")
+    v2.execSQL("CREATE TABLE study_records (word TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL, stage INTEGER NOT NULL DEFAULT 0, reviewDate TEXT NOT NULL, addedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL)")
+    v2.execSQL("CREATE TABLE search_history (query TEXT PRIMARY KEY NOT NULL, timestamp INTEGER NOT NULL)")
+    // Iteration 1 used the same source marker for bundled ECDICT rows and user imports.
+    v2.execSQL("INSERT INTO words(word, translation, tag, source) VALUES('legacy-bundled', '旧内置', 'cet4', 'import')")
+    v2.execSQL("INSERT INTO words(word, translation, tag, source) VALUES('legacy-user', '用户词条', 'gre', 'import')")
+    v2.version = 2
+    v2.close()
+
+    val upgraded = EnglishStore(context, databaseName)
+    assertEquals(2, upgraded.countWords(WordBookCatalog.ALL_ID))
+    assertEquals(0, upgraded.countWords(WordBookCatalog.CORE_ID))
+    assertEquals(0, upgraded.countWords("ecdict.gre"))
+
+    EnglishRepository(upgraded).initialize(
+      assetDictionary =
+        "word,translation,tag\n" +
+          "legacy-bundled,新版内置,cet4",
+    )
+
+    // A truncated bundled asset must never replace official membership.
+    assertEquals(0, upgraded.countWords(WordBookCatalog.CORE_ID))
+    assertEquals("旧内置", upgraded.exactWord("legacy-bundled")?.translation)
+
+    upgraded.syncBundledWords(
+      listOf(
+        WordEntry(
+          word = "legacy-bundled",
+          translation = "新版内置",
+          tag = "cet4",
+          source = "ecdict",
+        ),
+      ),
+    )
+
+    assertEquals(2, upgraded.countWords(WordBookCatalog.ALL_ID))
+    assertEquals(1, upgraded.countWords(WordBookCatalog.CORE_ID))
+    assertEquals(1, upgraded.countWords("ecdict.cet4"))
+    assertEquals(0, upgraded.countWords("ecdict.gre"))
+    assertEquals("用户词条", upgraded.exactWord("legacy-user")?.translation)
     upgraded.close()
   }
 

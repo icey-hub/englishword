@@ -26,7 +26,7 @@ class WordImporterTest {
   fun parseTxt_acceptsWordTranslationLines() {
     val (words, skipped) = WordImporter.parse("words.txt", "merge 合并；融合\ninvalid")
 
-    assertEquals(0, skipped)
+    assertEquals(1, skipped)
     assertEquals(1, words.size)
     assertEquals("merge", words.first().word)
   }
@@ -56,5 +56,49 @@ class WordImporterTest {
     assertEquals("complex", words.first().word)
     assertTrue(words.first().definition.contains("not simple"))
     assertEquals("This is a \"complex\" example.", words.first().example)
+  }
+
+  @Test
+  fun parseCsv_countsNormalizedDuplicatesAsSkipped() {
+    val (words, skipped) =
+      WordImporter.parse(
+        "duplicates.csv",
+        "word,translation\nMerge,合并\nmerge,融合",
+      )
+
+    assertEquals(1, words.size)
+    assertEquals(1, skipped)
+  }
+
+  @Test
+  fun parseJson_invalidPayloadReturnsRecoverableSkip() {
+    val (words, skipped) = WordImporter.parse("broken.json", "{not-json")
+
+    assertTrue(words.isEmpty())
+    assertEquals(1, skipped)
+  }
+
+  @Test
+  fun parseCsv_unclosedQuoteReturnsRecoverableSkip() {
+    val (words, skipped) =
+      WordImporter.parse(
+        "broken.csv",
+        "word,translation\nvalid,有效\nbroken,\"未闭合",
+      )
+
+    assertTrue(words.isEmpty())
+    assertEquals(1, skipped)
+  }
+
+  @Test
+  fun parseJson_countsNonObjectItemsAsSkipped() {
+    val (words, skipped) =
+      WordImporter.parse(
+        "mixed.json",
+        """[{"word":"valid","translation":"有效"},42,"bad"]""",
+      )
+
+    assertEquals(1, words.size)
+    assertEquals(2, skipped)
   }
 }

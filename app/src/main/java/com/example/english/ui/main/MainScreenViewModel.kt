@@ -13,6 +13,8 @@ import com.codex.english.data.StudyGrade
 import com.codex.english.data.StudyOrderMode
 import com.codex.english.data.StudyStats
 import com.codex.english.data.TranslationLanguage
+import com.codex.english.data.WordBook
+import com.codex.english.data.WordBookCatalog
 import com.codex.english.data.WordWithStudy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +36,8 @@ data class MainUiState(
   val notebookNewestFirst: Boolean = true,
   val studyPanel: StudyPanel = StudyPanel.Session,
   val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
+  val wordBookId: String = WordBookCatalog.CORE_ID,
+  val wordBooks: List<WordBook> = emptyList(),
   val dailyNewGoal: Int = 90,
   val studyOrderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
   val translationSource: TranslationLanguage = TranslationLanguage.ENGLISH,
@@ -84,7 +88,7 @@ enum class StudyPanel(val label: String) {
 class MainScreenViewModel(
   private val repository: EnglishRepository,
   private val settingsStore: EnglishSettingsStore,
-  private val bundledDictionary: String? = null,
+  private val bundledDictionaryLoader: (() -> String?)? = null,
 ) : ViewModel() {
   private val selectedTab = MutableStateFlow(AppTab.Dictionary)
   private val homeFeature = MutableStateFlow(HomeFeature.Sentence)
@@ -102,8 +106,9 @@ class MainScreenViewModel(
   private val refreshQueueSignal = MutableStateFlow(0)
 
   private val searchResults =
-    dictionaryQuery.flatMapLatest { query ->
-      repository.search(query)
+    combine(dictionaryQuery, settingsStore.settings) { query, settings -> query to settings.wordBookId }
+      .flatMapLatest { (query, bookId) ->
+        repository.search(query, bookId)
     }
 
   private val notebook =
@@ -115,8 +120,11 @@ class MainScreenViewModel(
   private val studyQueue =
     combine(refreshQueueSignal, settingsStore.settings) { _, settings -> settings }
       .flatMapLatest { settings ->
-        kotlinx.coroutines.flow.flow { emit(repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode)) }
+        kotlinx.coroutines.flow.flow { emit(repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode, settings.wordBookId)) }
     }
+
+  private val stats =
+    settingsStore.settings.flatMapLatest { settings -> repository.stats(settings.wordBookId) }
 
   val uiState: StateFlow<MainUiState> =
     combine(
@@ -136,7 +144,8 @@ class MainScreenViewModel(
       repository.history(),
       notebook,
       studyQueue,
-      repository.stats(),
+      stats,
+      repository.wordBooks(),
       snackbar,
       initialized,
     ) { values ->
@@ -157,6 +166,7 @@ class MainScreenViewModel(
         studyOrderMode = settings.studyOrderMode,
         translationSource = settings.translationSource,
         translationTarget = settings.translationTarget,
+        wordBookId = settings.wordBookId,
         capturedPhotoCount = values[10] as Int,
         lastImportMessage = values[11] as String,
         searchResults = values[12] as List<WordWithStudy>,
@@ -164,15 +174,20 @@ class MainScreenViewModel(
         notebook = values[14] as List<WordWithStudy>,
         studyQueue = values[15] as List<WordWithStudy>,
         stats = (values[16] as StudyStats).copy(todayNew = settings.dailyNewGoal),
-        snackbar = values[17] as String?,
-        initialized = values[18] as Boolean,
+        wordBooks = values[17] as List<WordBook>,
+        snackbar = values[18] as String?,
+        initialized = values[19] as Boolean,
       )
     }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MainUiState())
 
   init {
     viewModelScope.launch {
-      repository.initialize(bundledDictionary)
+      repository.initialize(assetDictionaryLoader = bundledDictionaryLoader)
+      val books = repository.wordBooksOnce()
+      if (books.none { it.id == settingsStore.current.wordBookId && it.enabled }) {
+        settingsStore.setWordBookId(WordBookCatalog.CORE_ID)
+      }
       initialized.value = true
       refreshStudyQueue()
     }
@@ -193,6 +208,24 @@ class MainScreenViewModel(
 
   fun selectStudyPanel(panel: StudyPanel) {
     studyPanel.value = panel
+  }
+
+  fun selectWordBook(bookId: String) {
+    viewModelScope.launch {
+      val selected = repository.wordBooksOnce().firstOrNull { it.id == bookId && it.enabled }
+      if (selected == null) {
+        snackbar.value = message("无法切换到不可用的词书", "That word book is not available")
+        return@launch
+      }
+      if (settingsStore.current.wordBookId == selected.id) return@launch
+      settingsStore.setWordBookId(selected.id)
+      refreshStudyQueue()
+      snackbar.value =
+        message(
+          "已切换词书：${selected.nameZh}",
+          "Word book changed: ${selected.nameEn}",
+        )
+    }
   }
 
   fun toggleNotebookSort() {
@@ -373,7 +406,7 @@ class MainScreenViewModel(
     selectedTab.value = AppTab.Study
     viewModelScope.launch {
       val settings = settingsStore.current
-      val queue = repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode)
+      val queue = repository.nextStudyQueue(settings.dailyNewGoal, settings.studyOrderMode, settings.wordBookId)
       refreshStudyQueue()
       snackbar.value =
         queue.firstOrNull()?.word?.let { message("开始学习：$it", "Starting with: $it") }
@@ -384,6 +417,7 @@ class MainScreenViewModel(
   fun importWords(fileName: String?, content: String) {
     viewModelScope.launch {
       val report: ImportReport = repository.importWords(fileName, content)
+      report.bookId?.let(settingsStore::setWordBookId)
       lastImportMessage.value =
         message(
           "${report.message}，跳过 ${report.skipped} 条",
@@ -396,7 +430,8 @@ class MainScreenViewModel(
 
   fun importSampleWords() {
     viewModelScope.launch {
-      val report = repository.importWords("sample.csv", sampleCsv)
+      val report = repository.importWords("sample.csv", sampleCsv, "user.sample")
+      report.bookId?.let(settingsStore::setWordBookId)
       lastImportMessage.value = message("${report.message}，跳过 ${report.skipped} 条", "Imported ${report.imported} sample words; skipped ${report.skipped}")
       dictionaryQuery.value = "innovation"
       selectedTab.value = AppTab.Dictionary
@@ -502,10 +537,10 @@ class MainScreenViewModel(
 class MainScreenViewModelFactory(
   private val repository: EnglishRepository,
   private val settingsStore: EnglishSettingsStore,
-  private val bundledDictionary: String? = null,
+  private val bundledDictionaryLoader: (() -> String?)? = null,
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
-    return MainScreenViewModel(repository, settingsStore, bundledDictionary) as T
+    return MainScreenViewModel(repository, settingsStore, bundledDictionaryLoader) as T
   }
 }
