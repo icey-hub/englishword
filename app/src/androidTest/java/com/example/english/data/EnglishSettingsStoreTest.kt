@@ -36,7 +36,7 @@ class EnglishSettingsStoreTest {
 
     val restored = EnglishSettingsStore(preferences).current
 
-    assertEquals(AppLanguage.ENGLISH, restored.appLanguage)
+    assertEquals(AppLanguage.SIMPLIFIED_CHINESE, restored.appLanguage)
     assertEquals("ecdict.gre", restored.wordBookId)
     assertEquals(120, restored.dailyNewGoal)
     assertEquals(StudyOrderMode.RANDOM, restored.studyOrderMode)
@@ -57,7 +57,7 @@ class EnglishSettingsStoreTest {
 
     val restored = EnglishSettingsStore(preferences).current
 
-    assertEquals(AppLanguage.ENGLISH, restored.appLanguage)
+    assertEquals(AppLanguage.SIMPLIFIED_CHINESE, restored.appLanguage)
     assertEquals(AppSettings.MAX_DAILY_NEW_GOAL, restored.dailyNewGoal)
     assertEquals(StudyOrderMode.SEQUENTIAL, restored.studyOrderMode)
     assertEquals(TranslationLanguage.ENGLISH, restored.translationSource)
@@ -65,14 +65,14 @@ class EnglishSettingsStoreTest {
   }
 
   @Test
-  fun legacyChineseInterfacePreferenceIsMigratedAndPersistedAsEnglish() {
+  fun legacyEnglishInterfacePreferenceIsMigratedAndPersistedAsChinese() {
     preferences.edit()
-      .putString("app_language", AppLanguage.SIMPLIFIED_CHINESE.name)
+      .putString("app_language", AppLanguage.ENGLISH.name)
       .commit()
 
     val restored = EnglishSettingsStore(preferences).current
 
-    assertEquals(AppLanguage.ENGLISH, restored.appLanguage)
-    assertEquals(AppLanguage.ENGLISH.name, preferences.getString("app_language", null))
+    assertEquals(AppLanguage.SIMPLIFIED_CHINESE, restored.appLanguage)
+    assertEquals(AppLanguage.SIMPLIFIED_CHINESE.name, preferences.getString("app_language", null))
   }
 }

@@ -36,7 +36,7 @@ enum class TranslationLanguage(val languageTag: String) {
 }
 
 data class AppSettings(
-  val appLanguage: AppLanguage = AppLanguage.ENGLISH,
+  val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
   val wordBookId: String = WordBookCatalog.CORE_ID,
   val dailyNewGoal: Int = 90,
   val studyOrderMode: StudyOrderMode = StudyOrderMode.SEQUENTIAL,
@@ -46,10 +46,10 @@ data class AppSettings(
   fun normalized(): AppSettings {
     val source = translationSource
     return copy(
-      // The product UI is intentionally English-only. Keep AppLanguage in the
-      // model for backwards-compatible preference/database reads, but migrate
-      // every legacy Chinese preference to English at the boundary.
-      appLanguage = AppLanguage.ENGLISH,
+      // The product UI is intentionally Chinese-only. Keep AppLanguage in the
+      // model for backwards-compatible preference reads, but migrate every
+      // legacy English preference to Simplified Chinese at the boundary.
+      appLanguage = AppLanguage.SIMPLIFIED_CHINESE,
       dailyNewGoal = dailyNewGoal.coerceIn(MIN_DAILY_NEW_GOAL, MAX_DAILY_NEW_GOAL),
       translationTarget = if (translationTarget == source) source.opposite() else translationTarget,
     )

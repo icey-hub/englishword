@@ -18,7 +18,7 @@ object EnglishDates {
   }
 
   fun dayMonthLabel(nowMillis: Long = System.currentTimeMillis()): String =
-    format(nowMillis, "dd MMM", Locale.ENGLISH)
+    format(nowMillis, "M月d日", Locale.SIMPLIFIED_CHINESE)
 
   fun dateLabel(timestamp: Long): String = format(timestamp, "yyyy-MM-dd", Locale.US)
 

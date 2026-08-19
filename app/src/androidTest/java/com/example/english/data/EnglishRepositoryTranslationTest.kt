@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -55,6 +56,19 @@ class EnglishRepositoryTranslationTest {
       )
 
     assertTrue(output.contains("derive"))
+  }
+
+  @Test
+  fun missingChineseLookupReturnsAChineseMessage() = runBlocking {
+    val output =
+      repository.translateOffline(
+        "火星企鹅",
+        TranslationLanguage.SIMPLIFIED_CHINESE,
+        TranslationLanguage.ENGLISH,
+      )
+
+    assertTrue(output.startsWith("离线词库中没有找到"))
+    assertFalse(output.contains("No matching English entry"))
   }
 
   @Test

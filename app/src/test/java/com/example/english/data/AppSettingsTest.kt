@@ -24,10 +24,10 @@ class AppSettingsTest {
   }
 
   @Test
-  fun normalized_migratesLegacyChineseInterfaceToEnglish() {
-    val settings = AppSettings(appLanguage = AppLanguage.SIMPLIFIED_CHINESE).normalized()
+  fun normalized_migratesLegacyEnglishInterfaceToChinese() {
+    val settings = AppSettings(appLanguage = AppLanguage.ENGLISH).normalized()
 
-    assertEquals(AppLanguage.ENGLISH, settings.appLanguage)
+    assertEquals(AppLanguage.SIMPLIFIED_CHINESE, settings.appLanguage)
   }
 
   @Test

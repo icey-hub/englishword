@@ -58,11 +58,11 @@ class StudySessionUiTest {
     composeRule.onNodeWithTag("study-grade-forgot").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("study-grade-familiar").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("study-grade-known").assertIsDisplayed().assertIsEnabled()
-    composeRule.onNodeWithText("Ignore").assertIsDisplayed()
+    composeRule.onNodeWithText("忽略").assertIsDisplayed()
   }
 
   @Test
-  fun minePageIsEnglishOnlyAndDoesNotExposeAnInterfaceLanguageSwitch() {
+  fun minePageIsChineseOnlyAndDoesNotExposeAnInterfaceLanguageSwitch() {
     composeRule.setContent {
       EnglishTheme {
         MainScreenContent(
@@ -72,9 +72,26 @@ class StudySessionUiTest {
       }
     }
 
-    composeRule.onNodeWithText("Import dictionary").assertIsDisplayed()
+    composeRule.onNodeWithText("导入词库").assertIsDisplayed()
+    composeRule.onNodeWithText("Import dictionary").assertDoesNotExist()
     composeRule.onNodeWithText("Interface language").assertDoesNotExist()
     composeRule.onNodeWithText("界面语言").assertDoesNotExist()
+  }
+
+  @Test
+  fun translationPageUsesChineseLanguageLabels() {
+    composeRule.setContent {
+      EnglishTheme {
+        MainScreenContent(
+          state = MainUiState(selectedTab = AppTab.Translate, initialized = true),
+          actions = actions(),
+        )
+      }
+    }
+
+    composeRule.onNodeWithText("英语").assertIsDisplayed()
+    composeRule.onNodeWithText("简体中文").assertIsDisplayed()
+    composeRule.onNodeWithText("English").assertDoesNotExist()
   }
 
   @Test

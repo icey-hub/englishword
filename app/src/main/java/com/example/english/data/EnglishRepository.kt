@@ -236,7 +236,7 @@ class EnglishRepository(private val store: EnglishStore) {
       }.distinctBy { it.word }.take(12)
 
     return if (matches.isEmpty()) {
-      "No matching English entry was found for “$text” in the offline dictionary. Try a shorter Chinese term or import a larger dictionary."
+      "离线词库中没有找到“$text”对应的英文词条。请尝试更短的中文词语，或导入更大的词库。"
     } else {
       matches.joinToString("\n\n") { word ->
         buildString {

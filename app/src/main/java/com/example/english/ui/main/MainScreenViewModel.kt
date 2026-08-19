@@ -36,7 +36,7 @@ data class MainUiState(
   val notebookFilter: String = "",
   val notebookNewestFirst: Boolean = true,
   val studyPanel: StudyPanel = StudyPanel.Session,
-  val appLanguage: AppLanguage = AppLanguage.ENGLISH,
+  val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
   val wordBookId: String = WordBookCatalog.CORE_ID,
   val wordBooks: List<WordBook> = emptyList(),
   val dailyNewGoal: Int = 90,
@@ -44,7 +44,7 @@ data class MainUiState(
   val translationSource: TranslationLanguage = TranslationLanguage.ENGLISH,
   val translationTarget: TranslationLanguage = TranslationLanguage.SIMPLIFIED_CHINESE,
   val capturedPhotoCount: Int = 0,
-  val lastImportMessage: String = "No external dictionary imported",
+  val lastImportMessage: String = "尚未导入外部词库",
   val searchResults: List<WordWithStudy> = emptyList(),
   val history: List<String> = emptyList(),
   val notebook: List<WordWithStudy> = emptyList(),
@@ -276,8 +276,8 @@ class MainScreenViewModel(
 
   fun selectAppLanguage(@Suppress("UNUSED_PARAMETER") language: AppLanguage) {
     // Retain the callback for compatibility with older callers, but the
-    // product intentionally exposes an English-only interface.
-    settingsStore.setAppLanguage(AppLanguage.ENGLISH)
+    // product intentionally exposes a Chinese-only interface.
+    settingsStore.setAppLanguage(AppLanguage.SIMPLIFIED_CHINESE)
   }
 
   fun selectTranslationSource(language: TranslationLanguage) {
@@ -599,8 +599,8 @@ class MainScreenViewModel(
 
   private fun dialogue(text: String): String =
     buildString {
-      appendLine("You: $text")
-      appendLine("English Coach: ${simpleReply(text)}")
+      appendLine("你：$text")
+      appendLine("英语教练：${simpleReply(text)}")
       append(message("建议：把这句话朗读一遍，再点击发音对照。", "Tip: read the sentence aloud, then compare it with text-to-speech."))
     }
 

@@ -5,9 +5,15 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.AudioAttributes
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -141,6 +147,9 @@ import com.codex.english.data.WordBookCatalog
 import com.codex.english.data.WordWithStudy
 import com.codex.english.theme.EnglishTheme
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -152,7 +161,7 @@ private val SurfaceB = Color(0xFF222222)
 private val Line = Color(0xFF2A2A2A)
 private val TextPrimary = Color(0xFFEDEDED)
 private val TextSecondary = Color(0xFF8D8D94)
-private val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.ENGLISH }
+private val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.SIMPLIFIED_CHINESE }
 
 @Composable
 fun MainScreen(modifier: Modifier = Modifier) {
@@ -199,8 +208,8 @@ fun MainScreen(modifier: Modifier = Modifier) {
       onStudyOrderMode = viewModel::selectStudyOrderMode,
       onWordBook = viewModel::selectWordBook,
       // Kept in MainActions for compatibility with preview/test fixtures. The
-      // shipped UI has no language toggle and is always rendered in English.
-      onAppLanguage = { viewModel.selectAppLanguage(AppLanguage.ENGLISH) },
+      // shipped UI has no language toggle and is always rendered in Chinese.
+      onAppLanguage = { viewModel.selectAppLanguage(AppLanguage.SIMPLIFIED_CHINESE) },
       onStartStudy = viewModel::startStudy,
       onRevealStudyAnswer = viewModel::revealStudyAnswer,
       onChangeDailyGoal = viewModel::changeDailyGoal,
@@ -614,9 +623,13 @@ private fun HomeFeatureCard(state: MainUiState, actions: MainActions) {
       }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-      AudioAction(uiText("常速", "Normal"), Icons.AutoMirrored.Rounded.VolumeUp) { actions.onSpeak(sentence, 1.0f, TranslationLanguage.ENGLISH.languageTag) }
+      AudioAction(uiText("常速", "Normal"), Icons.AutoMirrored.Rounded.VolumeUp) {
+        actions.onSpeak(sentence, SpeechPlaybackPolicy.NORMAL_RATE, TranslationLanguage.ENGLISH.languageTag)
+      }
       VerticalDividerMini()
-      AudioAction(uiText("慢速", "Slow"), Icons.AutoMirrored.Rounded.VolumeUp) { actions.onSpeak(sentence, 0.62f, TranslationLanguage.ENGLISH.languageTag) }
+      AudioAction(uiText("慢速", "Slow"), Icons.AutoMirrored.Rounded.VolumeUp) {
+        actions.onSpeak(sentence, SpeechPlaybackPolicy.SLOW_RATE, TranslationLanguage.ENGLISH.languageTag)
+      }
       VerticalDividerMini()
       AudioAction(uiText("跟读", "Repeat"), Icons.Rounded.KeyboardVoice) { actions.onListen(TranslationLanguage.ENGLISH.languageTag) }
     }
@@ -892,7 +905,7 @@ private fun MinePage(
           }
           Spacer(Modifier.width(16.dp))
           Column(Modifier.weight(1f)) {
-            Text("English Learner", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text("英语学习者", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
             Text(uiText("离线词库 · 每日计划 · 生词复习", "Offline dictionary · Daily plan · Review"), color = TextSecondary, fontSize = 15.sp)
           }
         }
@@ -1180,7 +1193,7 @@ private fun NotebookRow(word: WordWithStudy, actions: MainActions) {
       }
       Column(Modifier.weight(1f)) {
         Text(word.word, color = TextPrimary, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-        Text("${word.pos.ifBlank { "word" }} · ${word.translation}", color = TextSecondary, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text("${word.pos.ifBlank { "单词" }} · ${word.translation}", color = TextSecondary, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
       }
       IconButton(onClick = { actions.onRemoveNotebook(word.word) }) {
         Icon(Icons.Rounded.Close, contentDescription = uiText("移出", "Remove"), tint = TextSecondary)
@@ -1635,7 +1648,7 @@ private fun studyOrderLabel(mode: StudyOrderMode): String =
 
 private fun translationLanguageLabel(language: TranslationLanguage, appLanguage: AppLanguage): String =
   when (language) {
-    TranslationLanguage.ENGLISH -> "English"
+    TranslationLanguage.ENGLISH -> if (appLanguage == AppLanguage.ENGLISH) "English" else "英语"
     TranslationLanguage.SIMPLIFIED_CHINESE -> if (appLanguage == AppLanguage.ENGLISH) "Chinese" else "简体中文"
   }
 
@@ -1700,6 +1713,17 @@ private class SpeechTools(
   val message: (String) -> Unit,
 )
 
+private class TextToSpeechSession {
+  @Volatile var engine: TextToSpeech? = null
+  @Volatile var ready: Boolean = false
+  val disposed = AtomicBoolean(false)
+  val busy = AtomicBoolean(false)
+  val pending = AtomicReference<SpeechPlaybackRequest?>(null)
+  val previous = AtomicReference<SpeechPlaybackRequest?>(null)
+  val previousAcceptedAt = AtomicLong(Long.MIN_VALUE)
+  val utteranceSequence = AtomicLong(0L)
+}
+
 @Composable
 private fun rememberSpeechTools(
   appLanguage: AppLanguage,
@@ -1710,8 +1734,76 @@ private fun rememberSpeechTools(
   val currentAppLanguage by rememberUpdatedState(appLanguage)
   val currentOnResult by rememberUpdatedState(onResult)
   val currentOnMessage by rememberUpdatedState(onMessage)
-  var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+  val applicationContext = context.applicationContext
+  val mainHandler = remember { Handler(Looper.getMainLooper()) }
+  val ttsSession = remember(applicationContext) { TextToSpeechSession() }
   var pendingLanguageTag by remember { mutableStateOf<String?>(null) }
+
+  fun showSpeechMessage(chinese: String, english: String) {
+    mainHandler.post {
+      if (!ttsSession.disposed.get()) {
+        currentOnMessage(localized(currentAppLanguage, chinese, english))
+      }
+    }
+  }
+
+  fun playSpeech(rawRequest: SpeechPlaybackRequest) {
+    val request = rawRequest.normalized()
+    if (request.text.isBlank()) {
+      showSpeechMessage("没有可发音的内容", "There is no text to pronounce")
+      return
+    }
+
+    val engine = ttsSession.engine
+    if (!ttsSession.ready || engine == null) {
+      // Keep only the latest request while the asynchronous engine startup is
+      // in progress. It will be played once OnInit reports SUCCESS.
+      ttsSession.pending.set(request)
+      return
+    }
+
+    val now = SystemClock.elapsedRealtime()
+    val busy = ttsSession.busy.get()
+    if (
+      !SpeechPlaybackPolicy.accepts(
+        request = request,
+        previous = ttsSession.previous.get(),
+        nowMillis = now,
+        previousAcceptedAtMillis = ttsSession.previousAcceptedAt.get(),
+        isBusy = busy,
+      )
+    ) {
+      if (busy) showSpeechMessage("发音正在播放，请稍候", "Speech is already playing")
+      return
+    }
+
+    val languageResult = engine.setLanguage(Locale.forLanguageTag(request.languageTag))
+    if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+      showSpeechMessage("系统缺少对应语音包", "The requested speech language is not installed")
+      return
+    }
+
+    engine.setSpeechRate(request.rate)
+    ttsSession.previous.set(request)
+    ttsSession.previousAcceptedAt.set(now)
+    ttsSession.busy.set(true)
+    val params =
+      Bundle().apply {
+        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, SpeechPlaybackPolicy.OUTPUT_VOLUME)
+      }
+    val result =
+      engine.speak(
+        request.text,
+        TextToSpeech.QUEUE_ADD,
+        params,
+        "english-${ttsSession.utteranceSequence.incrementAndGet()}",
+      )
+    if (result != TextToSpeech.SUCCESS) {
+      ttsSession.busy.set(false)
+      showSpeechMessage("发音失败，请重试", "Speech playback failed")
+    }
+  }
+
   val speechLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       if (result.resultCode == Activity.RESULT_OK) {
@@ -1724,7 +1816,7 @@ private fun rememberSpeechTools(
       Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-        .putExtra(RecognizerIntent.EXTRA_PROMPT, if (languageTag.startsWith("zh")) "请说中文" else "Speak English")
+        .putExtra(RecognizerIntent.EXTRA_PROMPT, if (languageTag.startsWith("zh")) "请说中文" else "请说英语")
     runCatching { speechLauncher.launch(intent) }
       .onFailure { currentOnMessage(localized(currentAppLanguage, "当前设备没有可用的语音识别服务", "No speech recognition service is available")) }
   }
@@ -1741,32 +1833,71 @@ private fun rememberSpeechTools(
       }
     }
 
-  DisposableEffect(Unit) {
+  DisposableEffect(applicationContext) {
+    ttsSession.disposed.set(false)
+    val createdEngine =
+      TextToSpeech(applicationContext) { status ->
+        // Posting guarantees that the constructor has returned and the engine
+        // reference below has been installed, even for an immediate callback.
+        mainHandler.post {
+          if (ttsSession.disposed.get()) return@post
+          if (status != TextToSpeech.SUCCESS) {
+            ttsSession.ready = false
+            ttsSession.pending.set(null)
+            showSpeechMessage("系统发音初始化失败", "Text-to-speech failed to initialize")
+            return@post
+          }
+
+          val engine = ttsSession.engine ?: return@post
+          engine.setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_MEDIA)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+              .build(),
+          )
+          engine.setPitch(1.0f)
+          engine.setOnUtteranceProgressListener(
+            @Suppress("OVERRIDE_DEPRECATION")
+            object : UtteranceProgressListener() {
+              override fun onStart(utteranceId: String?) {
+                ttsSession.busy.set(true)
+              }
+
+              override fun onDone(utteranceId: String?) {
+                ttsSession.busy.set(false)
+              }
+
+              override fun onError(utteranceId: String?) {
+                ttsSession.busy.set(false)
+                showSpeechMessage("发音失败，请重试", "Speech playback failed")
+              }
+
+              override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                ttsSession.busy.set(false)
+              }
+            },
+          )
+          ttsSession.ready = true
+          ttsSession.pending.getAndSet(null)?.let(::playSpeech)
+        }
+      }
+    ttsSession.engine = createdEngine
+
     onDispose {
-      tts?.stop()
-      tts?.shutdown()
-      tts = null
+      ttsSession.disposed.set(true)
+      ttsSession.ready = false
+      ttsSession.pending.set(null)
+      ttsSession.busy.set(false)
+      createdEngine.stop()
+      createdEngine.shutdown()
+      if (ttsSession.engine === createdEngine) ttsSession.engine = null
     }
   }
 
   return remember {
     SpeechTools(
       speak = { text, rate, languageTag ->
-        val cleaned = text.trim()
-        if (cleaned.isBlank()) {
-          currentOnMessage(localized(currentAppLanguage, "没有可发音的内容", "There is no text to pronounce"))
-        } else {
-          val engine =
-            tts
-              ?: TextToSpeech(context) { status ->
-                if (status != TextToSpeech.SUCCESS) currentOnMessage(localized(currentAppLanguage, "系统发音初始化失败", "Text-to-speech failed to initialize"))
-              }.also {
-                tts = it
-              }
-          engine.language = Locale.forLanguageTag(languageTag)
-          engine.setSpeechRate(rate)
-          engine.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, "english-${System.currentTimeMillis()}")
-        }
+        playSpeech(SpeechPlaybackRequest(text, rate, languageTag))
       },
       listen = { languageTag ->
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
