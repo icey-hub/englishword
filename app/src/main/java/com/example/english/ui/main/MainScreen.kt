@@ -152,7 +152,7 @@ private val SurfaceB = Color(0xFF222222)
 private val Line = Color(0xFF2A2A2A)
 private val TextPrimary = Color(0xFFEDEDED)
 private val TextSecondary = Color(0xFF8D8D94)
-private val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.SIMPLIFIED_CHINESE }
+private val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.ENGLISH }
 
 @Composable
 fun MainScreen(modifier: Modifier = Modifier) {
@@ -198,10 +198,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
       onStudyPanel = viewModel::selectStudyPanel,
       onStudyOrderMode = viewModel::selectStudyOrderMode,
       onWordBook = viewModel::selectWordBook,
-      onAppLanguage = { language ->
-        viewModel.selectAppLanguage(language)
-        (context as? Activity)?.recreate()
-      },
+      // Kept in MainActions for compatibility with preview/test fixtures. The
+      // shipped UI has no language toggle and is always rendered in English.
+      onAppLanguage = { viewModel.selectAppLanguage(AppLanguage.ENGLISH) },
       onStartStudy = viewModel::startStudy,
       onRevealStudyAnswer = viewModel::revealStudyAnswer,
       onChangeDailyGoal = viewModel::changeDailyGoal,
@@ -455,9 +454,14 @@ private fun DictionaryPage(
     }
     if (state.dictionaryQuery.isBlank()) {
       item {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           HomeFeature.entries.forEach { feature ->
-            TabLabel(homeFeatureLabel(feature), state.homeFeature == feature) { actions.onHomeFeature(feature) }
+            TabLabel(
+              text = homeFeatureLabel(feature),
+              active = state.homeFeature == feature,
+              modifier = Modifier.weight(1f),
+              onClick = { actions.onHomeFeature(feature) },
+            )
           }
         }
       }
@@ -586,7 +590,7 @@ private fun HomeFeatureCard(state: MainUiState, actions: MainActions) {
     when (state.homeFeature) {
       HomeFeature.Sentence -> {
         Text(sentence, color = TextPrimary, fontSize = 23.sp, lineHeight = 33.sp)
-        Text(if (state.appLanguage == AppLanguage.ENGLISH) quote.english else quote.chinese, color = TextSecondary, fontSize = 18.sp, lineHeight = 27.sp)
+        Text(quote.chinese, color = TextSecondary, fontSize = 18.sp, lineHeight = 27.sp)
       }
       HomeFeature.Listening -> {
         DarkPanel {
@@ -912,16 +916,6 @@ private fun MinePage(
           actions.onStudyPanel(StudyPanel.Settings)
         }
         Divider(color = Line)
-        MenuLine(
-          Icons.Rounded.Language,
-          uiText("界面语言", "Interface language"),
-          if (state.appLanguage == AppLanguage.ENGLISH) "English" else "简体中文",
-        ) {
-          actions.onAppLanguage(
-            if (state.appLanguage == AppLanguage.ENGLISH) AppLanguage.SIMPLIFIED_CHINESE else AppLanguage.ENGLISH,
-          )
-        }
-        Divider(color = Line)
         MenuLine(Icons.Rounded.CameraAlt, uiText("拍照记录", "Camera preview"), uiText("已获取预览 ${state.capturedPhotoCount} 次", "${state.capturedPhotoCount} previews captured")) { actions.onCamera() }
       }
     }
@@ -1135,12 +1129,20 @@ private fun textFieldColors() =
   )
 
 @Composable
-private fun TabLabel(text: String, active: Boolean, onClick: () -> Unit = {}) {
+private fun TabLabel(text: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
   Column(
-    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
+    modifier = modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
-    Text(text, color = if (active) TextPrimary else TextSecondary, fontSize = 20.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+    Text(
+      text,
+      color = if (active) TextPrimary else TextSecondary,
+      fontSize = 18.sp,
+      fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis,
+    )
     Spacer(Modifier.height(8.dp))
     Box(Modifier.width(24.dp).height(4.dp).clip(RoundedCornerShape(4.dp)).background(if (active) Blue else Color.Transparent))
   }
@@ -1650,9 +1652,9 @@ private fun appTabLabel(tab: AppTab): String =
 @Composable
 private fun homeFeatureLabel(feature: HomeFeature): String =
   when (feature) {
-    HomeFeature.Sentence -> uiText("每日一句", "Daily sentence")
-    HomeFeature.Listening -> uiText("每日听力", "Daily listening")
-    HomeFeature.Dubbing -> uiText("跟读练习", "Speaking practice")
+    HomeFeature.Sentence -> uiText("每日一句", "Sentence")
+    HomeFeature.Listening -> uiText("每日听力", "Listening")
+    HomeFeature.Dubbing -> uiText("跟读练习", "Speaking")
   }
 
 @Composable

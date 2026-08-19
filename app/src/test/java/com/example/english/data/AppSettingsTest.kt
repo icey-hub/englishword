@@ -24,6 +24,13 @@ class AppSettingsTest {
   }
 
   @Test
+  fun normalized_migratesLegacyChineseInterfaceToEnglish() {
+    val settings = AppSettings(appLanguage = AppLanguage.SIMPLIFIED_CHINESE).normalized()
+
+    assertEquals(AppLanguage.ENGLISH, settings.appLanguage)
+  }
+
+  @Test
   fun opposite_isSymmetricForSupportedLanguages() {
     TranslationLanguage.entries.forEach { language ->
       assertEquals(language, language.opposite().opposite())

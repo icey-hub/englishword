@@ -57,10 +57,22 @@ class EnglishSettingsStoreTest {
 
     val restored = EnglishSettingsStore(preferences).current
 
-    assertEquals(AppLanguage.SIMPLIFIED_CHINESE, restored.appLanguage)
+    assertEquals(AppLanguage.ENGLISH, restored.appLanguage)
     assertEquals(AppSettings.MAX_DAILY_NEW_GOAL, restored.dailyNewGoal)
     assertEquals(StudyOrderMode.SEQUENTIAL, restored.studyOrderMode)
     assertEquals(TranslationLanguage.ENGLISH, restored.translationSource)
     assertEquals(TranslationLanguage.SIMPLIFIED_CHINESE, restored.translationTarget)
+  }
+
+  @Test
+  fun legacyChineseInterfacePreferenceIsMigratedAndPersistedAsEnglish() {
+    preferences.edit()
+      .putString("app_language", AppLanguage.SIMPLIFIED_CHINESE.name)
+      .commit()
+
+    val restored = EnglishSettingsStore(preferences).current
+
+    assertEquals(AppLanguage.ENGLISH, restored.appLanguage)
+    assertEquals(AppLanguage.ENGLISH.name, preferences.getString("app_language", null))
   }
 }

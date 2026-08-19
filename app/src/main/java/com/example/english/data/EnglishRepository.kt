@@ -13,12 +13,15 @@ class EnglishRepository(private val store: EnglishStore) {
     assetDictionaryLoader: (() -> String?)? = null,
   ) =
     withContext(Dispatchers.IO) {
-      if (store.countWords(WordBookCatalog.CORE_ID) < bundledDictionaryExpectedWords) {
+      val bundledDictionaryNeedsSync =
+        store.bundledDictionaryVersion() < bundledDictionaryVersion ||
+          store.countWords(WordBookCatalog.CORE_ID) != bundledDictionaryExpectedWords
+      if (bundledDictionaryNeedsSync) {
         val content = assetDictionary ?: assetDictionaryLoader?.invoke()
         if (!content.isNullOrBlank()) {
           val (words, _) = WordImporter.parse("ecdict_core.csv", content, source = "ecdict")
           if (words.size == bundledDictionaryExpectedWords) {
-            store.syncBundledWords(enrichBundledWords(words))
+            store.syncBundledWords(enrichBundledWords(words), bundledDictionaryVersion)
           }
         }
       }
@@ -248,7 +251,8 @@ class EnglishRepository(private val store: EnglishStore) {
 
   companion object {
     const val dailyNewLimit = 90
-    private const val bundledDictionaryExpectedWords = 20_000
+    private const val bundledDictionaryExpectedWords = 40_000
+    private const val bundledDictionaryVersion = 2
   }
 
   private fun escapeLike(value: String): String =

@@ -3,10 +3,13 @@ package com.codex.english.ui.main
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.codex.english.data.EnglishQuotes
 import com.codex.english.data.StudyGrade
 import com.codex.english.data.WordWithStudy
 import com.codex.english.theme.EnglishTheme
@@ -55,7 +58,39 @@ class StudySessionUiTest {
     composeRule.onNodeWithTag("study-grade-forgot").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("study-grade-familiar").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("study-grade-known").assertIsDisplayed().assertIsEnabled()
-    composeRule.onNodeWithText("忽略").assertIsDisplayed()
+    composeRule.onNodeWithText("Ignore").assertIsDisplayed()
+  }
+
+  @Test
+  fun minePageIsEnglishOnlyAndDoesNotExposeAnInterfaceLanguageSwitch() {
+    composeRule.setContent {
+      EnglishTheme {
+        MainScreenContent(
+          state = MainUiState(selectedTab = AppTab.Mine, initialized = true),
+          actions = actions(),
+        )
+      }
+    }
+
+    composeRule.onNodeWithText("Import dictionary").assertIsDisplayed()
+    composeRule.onNodeWithText("Interface language").assertDoesNotExist()
+    composeRule.onNodeWithText("界面语言").assertDoesNotExist()
+  }
+
+  @Test
+  fun dailySentenceShowsEnglishOnceWithItsChineseMeaning() {
+    val quote = EnglishQuotes.today()
+    composeRule.setContent {
+      EnglishTheme {
+        MainScreenContent(
+          state = MainUiState(initialized = true),
+          actions = actions(),
+        )
+      }
+    }
+
+    composeRule.onAllNodesWithText(quote.english).assertCountEquals(1)
+    composeRule.onNodeWithText(quote.chinese).assertIsDisplayed()
   }
 
   private fun studyState(phase: StudySessionPhase, answerRevealed: Boolean): MainUiState =

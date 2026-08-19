@@ -27,6 +27,41 @@ class WordBookCatalogTest {
   }
 
   @Test
+  fun cet6AndPostgraduateTagsJoinTheirUnionBookWithoutDuplicates() {
+    val cet6Only =
+      WordBookCatalog.bookIdsFor(
+        WordEntry("cet6", "六级", tag = "cet6", source = "ecdict"),
+      )
+    val postgraduateOnly =
+      WordBookCatalog.bookIdsFor(
+        WordEntry("postgraduate", "考研", tag = "ky", source = "ecdict"),
+      )
+    val shared =
+      WordBookCatalog.bookIdsFor(
+        WordEntry("shared", "共有", tag = "cet6 ky cet6", source = "ecdict"),
+      )
+
+    assertTrue(WordBookCatalog.CET6_POSTGRADUATE_ID in cet6Only)
+    assertTrue(WordBookCatalog.CET6_POSTGRADUATE_ID in postgraduateOnly)
+    assertEquals(1, shared.count { it == WordBookCatalog.CET6_POSTGRADUATE_ID })
+    assertTrue(WordBookCatalog.CET6_ID in shared)
+    assertTrue(WordBookCatalog.POSTGRADUATE_ID in shared)
+  }
+
+  @Test
+  fun targetExamBooksAreProminentAndDescribeTheExpandedAsset() {
+    assertEquals(
+      listOf(
+        WordBookCatalog.CET6_POSTGRADUATE_ID,
+        WordBookCatalog.CET6_ID,
+        WordBookCatalog.POSTGRADUATE_ID,
+      ),
+      WordBookCatalog.builtins.take(3).map { it.id },
+    )
+    assertTrue(WordBookCatalog.builtins.first { it.id == WordBookCatalog.CORE_ID }.descriptionEn.contains("40,000"))
+  }
+
+  @Test
   fun userImportsNeverJoinOfficialBooksFromTags() {
     val books =
       WordBookCatalog.bookIdsFor(

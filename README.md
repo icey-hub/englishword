@@ -1,10 +1,11 @@
 # English Word
 
-一个基于 Kotlin 和 Jetpack Compose 的 Android 英语学习应用。项目内置离线词库，支持查词、生词本、学习队列、发音、语音输入和本地词库导入，适合做移动端英语词汇学习原型或继续扩展成完整学习工具。
+一个基于 Kotlin 和 Jetpack Compose 的 Android 英语学习应用。界面固定使用 English；词典仍保留中文释义、中文检索和英中/中英离线查译，适合 CET-6 与考研词汇学习。
 
 ## 功能
 
-- 离线词典：内置 `ECDICT` 核心词库，可按英文、中文释义和英文释义检索。
+- 离线词典：内置 40,000 条 `ECDICT` 词条，可按英文、中文释义和英文释义检索。
+- 考试词书：内置完整 CET-6、考研词书，并提供两者并集词书，便于按目标集中学习。
 - 查词历史：自动记录最近查询，方便回到之前查过的单词。
 - 生词本：把单词加入学习列表，支持筛选、排序和移除。
 - 学习计划：支持顺序/随机学习队列、每日新词目标、复习统计和掌握状态标记。
@@ -38,6 +39,7 @@
 │   │   └── ui/main/       # 主界面和 ViewModel
 │   └── src/test/          # 本地单元测试
 ├── gradle/                # Gradle wrapper 和版本目录
+├── tools/                 # 内置词库的可复现生成与校验脚本
 ├── build.gradle.kts
 └── settings.gradle.kts
 ```
@@ -109,13 +111,22 @@ JSON 支持对象或数组：
 - `RECORD_AUDIO`：用于语音输入和跟读练习。
 - `CAMERA`：用于拍照入口；当前版本尚未接入 OCR 识别。
 
-应用设置会保存界面语言（简体中文 / English）、每日新词目标、学习顺序和翻译方向；设置在进程重启后仍会恢复。
+应用设置会保存每日新词目标、学习顺序、词书选择和翻译方向；设置在进程重启后仍会恢复。界面固定使用 English，中文仅作为词义与翻译内容保留。
 
 ## 数据来源
 
 项目内置词库基于 ECDICT 数据整理，许可说明见：
 
 - `app/src/main/assets/ECDICT_LICENSE.txt`
+
+从官方 ECDICT `ecdict.csv` 重新生成或校验 40,000 词资产：
+
+```powershell
+python tools/build_ecdict_asset.py --source build/tmp/ecdict-source/ecdict.csv
+python tools/build_ecdict_asset.py --check
+```
+
+生成器会保留当前资产中的既有词条，优先补齐所有受支持的考试标签，再按 Oxford、Collins、BNC/FRQ 高频信息补充同时具备中文释义、英文释义和音标的单词。官方完整 CSV 仅作为本地输入，不提交到仓库或打包进 APK。
 
 ## 当前状态
 

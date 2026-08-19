@@ -36,7 +36,7 @@ data class MainUiState(
   val notebookFilter: String = "",
   val notebookNewestFirst: Boolean = true,
   val studyPanel: StudyPanel = StudyPanel.Session,
-  val appLanguage: AppLanguage = AppLanguage.SIMPLIFIED_CHINESE,
+  val appLanguage: AppLanguage = AppLanguage.ENGLISH,
   val wordBookId: String = WordBookCatalog.CORE_ID,
   val wordBooks: List<WordBook> = emptyList(),
   val dailyNewGoal: Int = 90,
@@ -44,7 +44,7 @@ data class MainUiState(
   val translationSource: TranslationLanguage = TranslationLanguage.ENGLISH,
   val translationTarget: TranslationLanguage = TranslationLanguage.SIMPLIFIED_CHINESE,
   val capturedPhotoCount: Int = 0,
-  val lastImportMessage: String = "尚未导入外部词库",
+  val lastImportMessage: String = "No external dictionary imported",
   val searchResults: List<WordWithStudy> = emptyList(),
   val history: List<String> = emptyList(),
   val notebook: List<WordWithStudy> = emptyList(),
@@ -274,9 +274,10 @@ class MainScreenViewModel(
     snackbar.value = message("学习顺序已切换为${mode.labelText()}", "Study order changed to ${mode.englishLabel()}")
   }
 
-  fun selectAppLanguage(language: AppLanguage) {
-    settingsStore.setAppLanguage(language)
-    snackbar.value = message("界面语言已切换为简体中文", "Interface language changed to English", language)
+  fun selectAppLanguage(@Suppress("UNUSED_PARAMETER") language: AppLanguage) {
+    // Retain the callback for compatibility with older callers, but the
+    // product intentionally exposes an English-only interface.
+    settingsStore.setAppLanguage(AppLanguage.ENGLISH)
   }
 
   fun selectTranslationSource(language: TranslationLanguage) {

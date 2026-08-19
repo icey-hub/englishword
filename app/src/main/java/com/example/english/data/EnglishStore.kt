@@ -51,6 +51,7 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     createWordBookSchema(db)
     createStudyEventSchema(db)
     createNotebookSchema(db)
+    createMetadataSchema(db)
     seedBuiltinWordBooks(db)
     createIndexes(db)
   }
@@ -67,6 +68,12 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
       normalizeLegacyWordFields(db)
       normalizeLegacyStudyRecords(db)
       migrateLegacyNotebook(db)
+      createIndexes(db)
+    }
+    if (oldVersion < 5) {
+      createMetadataSchema(db)
+      seedBuiltinWordBooks(db)
+      rebuildBuiltinLinks(db)
       createIndexes(db)
     }
   }
@@ -127,6 +134,17 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     )
   }
 
+  private fun createMetadataSchema(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+        CREATE TABLE IF NOT EXISTS app_metadata (
+          key TEXT PRIMARY KEY NOT NULL,
+          value TEXT NOT NULL
+        )
+      """.trimIndent(),
+    )
+  }
+
   private fun normalizeLegacyStudyRecords(db: SQLiteDatabase) {
     db.execSQL("UPDATE study_records SET status = 'LEARNING' WHERE status = 'NEW'")
     db.execSQL("UPDATE study_records SET stage = 0 WHERE stage < 0")
@@ -166,17 +184,28 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
   private fun seedBuiltinWordBooks(db: SQLiteDatabase) {
     val now = System.currentTimeMillis()
     WordBookCatalog.builtins.forEach { book ->
+      val values = book.toValues(now)
       db.insertWithOnConflict(
         "word_books",
         null,
-        book.toValues(now),
+        values,
         SQLiteDatabase.CONFLICT_IGNORE,
       )
+      // Refresh names/descriptions introduced by a new app build while
+      // preserving the user's enabled flag and original creation timestamp.
+      values.remove("id")
+      values.remove("enabled")
+      values.remove("createdAt")
+      db.update("word_books", values, "id = ?", arrayOf(book.id))
     }
   }
 
   private fun rebuildBuiltinLinks(db: SQLiteDatabase) {
-    db.delete("word_book_words", null, null)
+    db.delete(
+      "word_book_words",
+      "bookId = ? OR bookId LIKE ?",
+      arrayOf(WordBookCatalog.ALL_ID, "ecdict.%"),
+    )
     db.rawQuery("SELECT word, tag, source FROM words", null).use { cursor ->
       while (cursor.moveToNext()) {
         val entry =
@@ -231,13 +260,30 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
     notifyChange()
   }
 
-  fun syncBundledWords(words: List<WordEntry>) {
+  fun syncBundledWords(words: List<WordEntry>, bundledVersion: Int? = null) {
     writableDatabase.transaction {
+      seedBuiltinWordBooks(this)
       delete("word_book_words", "bookId = ? OR bookId LIKE ?", arrayOf(WordBookCatalog.CORE_ID, "ecdict.%"))
       upsertWordsInTransaction(words, null)
+      if (bundledVersion != null) {
+        insertWithOnConflict(
+          "app_metadata",
+          null,
+          ContentValues().apply {
+            put("key", BUNDLED_DICTIONARY_VERSION_KEY)
+            put("value", bundledVersion.toString())
+          },
+          SQLiteDatabase.CONFLICT_REPLACE,
+        )
+      }
     }
     notifyChange()
   }
+
+  fun bundledDictionaryVersion(): Int =
+    readableDatabase
+      .rawQuery("SELECT value FROM app_metadata WHERE key = ?", arrayOf(BUNDLED_DICTIONARY_VERSION_KEY))
+      .use { cursor -> if (cursor.moveToFirst()) cursor.getString(0).toIntOrNull() ?: 0 else 0 }
 
   private fun SQLiteDatabase.upsertWordsInTransaction(words: List<WordEntry>, bookId: String?) {
     val hasExistingRows = scalarInt("SELECT COUNT(*) FROM words") > 0
@@ -298,19 +344,20 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
           LEFT JOIN word_book_words ON word_books.id = word_book_words.bookId
           GROUP BY word_books.id
           ORDER BY CASE word_books.id
-                     WHEN 'all' THEN 0
-                     WHEN 'ecdict.core' THEN 1
-                     WHEN 'ecdict.zk' THEN 2
-                     WHEN 'ecdict.gk' THEN 3
-                     WHEN 'ecdict.cet4' THEN 4
-                     WHEN 'ecdict.cet6' THEN 5
-                     WHEN 'ecdict.ky' THEN 6
-                     WHEN 'ecdict.toefl' THEN 7
-                     WHEN 'ecdict.ielts' THEN 8
-                     WHEN 'ecdict.gre' THEN 9
-                     ELSE 10
+                     WHEN 'ecdict.cet6_ky' THEN 0
+                     WHEN 'ecdict.cet6' THEN 1
+                     WHEN 'ecdict.ky' THEN 2
+                     WHEN 'ecdict.core' THEN 3
+                     WHEN 'all' THEN 4
+                     WHEN 'ecdict.cet4' THEN 5
+                     WHEN 'ecdict.gk' THEN 6
+                     WHEN 'ecdict.zk' THEN 7
+                     WHEN 'ecdict.toefl' THEN 8
+                     WHEN 'ecdict.ielts' THEN 9
+                     WHEN 'ecdict.gre' THEN 10
+                     ELSE 11
                    END,
-                   word_books.nameZh COLLATE NOCASE
+                   word_books.nameEn COLLATE NOCASE
         """.trimIndent(),
         null,
       )
@@ -686,7 +733,8 @@ class EnglishStore internal constructor(context: Context, databaseName: String =
   }
 
   companion object {
-    private const val DATABASE_VERSION = 4
+    private const val DATABASE_VERSION = 5
+    private const val BUNDLED_DICTIONARY_VERSION_KEY = "bundled_dictionary_version"
     private const val SELECT_WORD_JOIN =
       """
         SELECT words.word, words.translation, words.phonetic, words.definition, words.pos, words.tag, words.example, words.source,

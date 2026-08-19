@@ -92,6 +92,26 @@ class WordBookStoreTest {
   }
 
   @Test
+  fun combinedTargetBookIsTheDeduplicatedCet6AndPostgraduateUnion() {
+    store.upsertWords(
+      listOf(
+        word("cet6-only", tag = "cet6"),
+        word("postgraduate-only", tag = "ky"),
+        word("target-shared", tag = "cet6 ky"),
+        word("unrelated", tag = "gre"),
+      ),
+    )
+
+    assertEquals(2, store.countWords(WordBookCatalog.CET6_ID))
+    assertEquals(2, store.countWords(WordBookCatalog.POSTGRADUATE_ID))
+    assertEquals(3, store.countWords(WordBookCatalog.CET6_POSTGRADUATE_ID))
+    assertEquals(
+      setOf("cet6-only", "postgraduate-only", "target-shared"),
+      store.search("%-%", "-", "-%", 30, WordBookCatalog.CET6_POSTGRADUATE_ID).words(),
+    )
+  }
+
+  @Test
   fun userWordBooksRemainIsolatedFromEachOtherAndBuiltinBooks() {
     store.ensureWordBook(userBook("user.alpha", "Alpha"))
     store.ensureWordBook(userBook("user.beta", "Beta"))
